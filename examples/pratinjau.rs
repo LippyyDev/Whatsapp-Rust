@@ -3,7 +3,7 @@
 //! letak, bukan bagian dari aplikasi.
 //!
 //! Jalankan: `cargo run --example pratinjau -- <layar>`
-//! dengan layar salah satu dari: qr, kedaluwarsa, daftar, chat, grup, logout
+//! dengan layar salah satu dari: qr, lama, kedaluwarsa, daftar, chat, grup, logout
 
 use std::sync::{Arc, Mutex};
 
@@ -181,6 +181,13 @@ fn main() -> eframe::Result {
                     app.apply_event(BackendEvent::Qr {
                         code: "2@Zm9udG9oLXBhaXJpbmctY29udG9oLWJ1a2FuLWt1bmNpLWFzbGkseHl6MTIzNDU2Nzg5MCxhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ekFCQ0RFRkdISUpLTE1O,Y29udG9oLXB1YmxpYw==,bm9uY2U=,c2VjcmV0".into(),
                     });
+                }
+                "lama" => {
+                    app.set_data_dir(std::path::PathBuf::from(
+                        r"C:\Users\contoh\AppData\Roaming\Obrolan",
+                    ));
+                    app.apply_event(BackendEvent::Ready { paired: false });
+                    app.set_waiting_for(std::time::Duration::from_secs(30));
                 }
                 "kedaluwarsa" => {
                     app.apply_event(BackendEvent::Ready { paired: false });

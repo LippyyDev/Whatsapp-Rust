@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use obrolan::app::{IKON_RGBA, IKON_UKURAN, ObrolanApp};
 use obrolan::backend::{Backend, Waker};
+use obrolan::diag;
 use obrolan::paths::DataDirs;
 use obrolan::store::{SharedStore, Store};
 
@@ -73,6 +74,7 @@ fn main() {
     };
 
     let dirs_app = dirs.clone();
+    let dirs_app_root = dirs.root().to_path_buf();
     let hasil = eframe::run_native(
         "Obrolan",
         opsi,
@@ -92,7 +94,9 @@ fn main() {
                     .is_none()
                     .then(|| "Proses latar belakang tidak bisa dimulai.".to_owned())
             });
-            Ok(Box::new(ObrolanApp::new(store, backend, galat)))
+            let mut app = ObrolanApp::new(store, backend, galat);
+            app.set_data_dir(dirs_app_root);
+            Ok(Box::new(app))
         }),
     );
     if let Err(e) = hasil {
@@ -114,9 +118,11 @@ fn mulai_log(dirs: &DataDirs) {
         let _ = std::fs::remove_file(&path);
     }
     let mut builder = env_logger::Builder::new();
-    builder.parse_filters(
-        &std::env::var("OBROLAN_LOG").unwrap_or_else(|_| "warn,obrolan=info".to_owned()),
-    );
+    builder.parse_filters(&std::env::var("OBROLAN_LOG").unwrap_or_else(|_| {
+        // Pustaka lain hanya peringatan/galat; untuk koneksi, jeda mencoba ulang
+        // dari modul lifecycle juga dicatat karena membantu mendiagnosis.
+        "warn,obrolan=info,whatsapp_rust::client::lifecycle=info".to_owned()
+    }));
     if let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -124,7 +130,10 @@ fn mulai_log(dirs: &DataDirs) {
     {
         builder.target(env_logger::Target::Pipe(Box::new(file)));
     }
-    let _ = builder.try_init();
+    let inner = builder.build();
+    log::set_max_level(inner.filter());
+    // TeeLogger juga menangkap kegagalan koneksi untuk ditampilkan di UI.
+    let _ = log::set_boxed_logger(Box::new(diag::TeeLogger { inner }));
 }
 
 /// Menampilkan galat fatal ke pengguna. Di Windows memakai kotak pesan karena

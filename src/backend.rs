@@ -224,10 +224,15 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             "Ponsel Anda belum mendukung perangkat tertaut. Perbarui WhatsApp di ponsel.".into(),
         )),
         Event::Connected(_) => {
+            log::info!("tersambung ke WhatsApp");
+            crate::diag::hapus_galat();
             emit.emit(BackendEvent::Connected);
             refresh_groups(shared.clone(), client);
         }
-        Event::Disconnected(_) => emit.emit(BackendEvent::Disconnected),
+        Event::Disconnected(d) => {
+            log::info!("koneksi terputus: {:?}", d.reason);
+            emit.emit(BackendEvent::Disconnected);
+        }
         Event::LoggedOut(info) => {
             log::warn!("perangkat keluar: {:?}", info.reason);
             shared.logged_out.store(true, Ordering::Release);

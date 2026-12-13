@@ -76,6 +76,16 @@ Semua data ada di `%APPDATA%\Obrolan` (biasanya `C:\Users\<nama>\AppData\Roaming
 
 Folder bisa dipindah dengan variabel lingkungan `OBROLAN_DATA_DIR`. Untuk mengeluarkan akun dari aplikasi ini, pakai tombol **Keluar (logout)**. Pustaka hanya mencabut perangkat dari akun dan tidak menghapus kunci lokal, jadi aplikasi sendiri yang menghapus `sesi.db` dan `riwayat.db`. Bila berkas masih terkunci (mis. oleh antivirus), penghapusan dituntaskan otomatis saat aplikasi dibuka lagi.
 
+## Kode QR tidak muncul atau koneksi lama
+
+Bila layar berhenti di "Menunggu kode QR dari server…", aplikasi belum berhasil menyambung ke WhatsApp. Setelah 12 detik (atau begitu ada galat) layar menampilkan pesan galat terakhir dari server, dugaan penyebabnya, serta tombol **Coba lagi** dan **Buka folder log**. Penyebab yang umum:
+
+- **Antivirus yang memindai HTTPS** (fitur SSL scanning/Web Shield di Kaspersky, ESET, Avast, Bitdefender, dll.), VPN, atau proxy kantor. Pustaka hanya memercayai daftar sertifikat bawaannya sendiri, bukan daftar Windows, sehingga sambungan yang disadap ditolak. Matikan pemindaian HTTPS atau VPN sementara, lalu **Coba lagi**.
+- **Pengambilan versi WhatsApp Web gagal.** Sebelum menyambung, pustaka membaca versi dari `https://web.whatsapp.com/sw.js` dan di Windows sengaja tidak melanjutkan bila itu gagal. Jaringan yang memblokir `web.whatsapp.com` atau perubahan format situsnya bisa menyebabkannya.
+- **DNS, firewall, atau IPv6 bermasalah.** Coba jaringan lain (mis. hotspot ponsel).
+
+Setiap kegagalan ditulis di `%APPDATA%\Obrolan\obrolan.log` dalam baris `Failed to connect: ...`. Setelah gagal, pustaka menunggu makin lama sebelum mencoba lagi (sampai 15 menit); tombol **Coba lagi** memulai ulang dari awal tanpa menunggu. Log tidak berisi isi pesan, tetapi periksa dulu sebelum dibagikan.
+
 ## Status pengujian
 
 Jujur soal apa yang sudah dan belum terbukti:

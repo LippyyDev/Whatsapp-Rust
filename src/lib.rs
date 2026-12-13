@@ -11,6 +11,7 @@
 pub mod app;
 pub mod backend;
 pub mod convert;
+pub mod diag;
 pub mod events;
 pub mod format;
 pub mod icons;

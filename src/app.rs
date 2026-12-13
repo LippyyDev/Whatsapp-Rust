@@ -2,9 +2,10 @@
 //! [`crate::state`] dan [`crate::store`]; di sini hanya menggambar dan
 //! meneruskan klik pengguna.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::epaint::PathShape;
 use eframe::egui::{
@@ -12,6 +13,7 @@ use eframe::egui::{
 };
 
 use crate::backend::Backend;
+use crate::diag;
 use crate::events::{BackendEvent, Command};
 use crate::format;
 use crate::icons;
@@ -45,6 +47,9 @@ pub struct ObrolanApp {
     icon: Option<egui::TextureHandle>,
     confirm_logout: bool,
     jump_to_bottom: bool,
+    /// Sejak kapan layar menunggu koneksi/QR (untuk menampilkan petunjuk bila lama).
+    wait_started: Option<Instant>,
+    data_dir: Option<PathBuf>,
 }
 
 impl ObrolanApp {
@@ -64,6 +69,8 @@ impl ObrolanApp {
             icon: None,
             confirm_logout: false,
             jump_to_bottom: false,
+            wait_started: None,
+            data_dir: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -100,6 +107,16 @@ impl ObrolanApp {
 
     pub fn set_filter(&mut self, filter: ChatFilter) {
         self.filter = filter;
+    }
+
+    /// Folder data aplikasi (tempat `obrolan.log`), untuk tombol "Buka folder log".
+    pub fn set_data_dir(&mut self, dir: PathBuf) {
+        self.data_dir = Some(dir);
+    }
+
+    /// Menyetel sudah berapa lama layar menunggu. Hanya untuk uji.
+    pub fn set_waiting_for(&mut self, lama: Duration) {
+        self.wait_started = Instant::now().checked_sub(lama);
     }
 
     /// Memuat ulang daftar chat, nama, dan pesan chat yang sedang terbuka.
@@ -208,6 +225,20 @@ impl ObrolanApp {
     /// Seluruh tampilan. Dipisah dari `eframe::App::ui` agar bisa diuji tanpa jendela.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.pump();
+        let menunggu = matches!(
+            self.state.phase,
+            Phase::Starting
+                | Phase::Connecting
+                | Phase::Pairing {
+                    qr: None,
+                    expired: false
+                }
+        );
+        match (menunggu, self.wait_started) {
+            (true, None) => self.wait_started = Some(Instant::now()),
+            (false, Some(_)) => self.wait_started = None,
+            _ => {}
+        }
         let pal = Palette::of(ui.visuals().dark_mode);
         if self.state.paired {
             self.main_screen(ui, &pal);
@@ -292,12 +323,14 @@ impl ObrolanApp {
                                         RichText::new("Menunggu kode QR dari server…")
                                             .color(pal.text_secondary),
                                     );
+                                    self.bantuan_koneksi(ui, pal);
                                 }
                                 _ => {
                                     ui.spinner();
                                     ui.label(
                                         RichText::new("Menyiapkan…").color(pal.text_secondary),
                                     );
+                                    self.bantuan_koneksi(ui, pal);
                                 }
                             }
 
@@ -325,6 +358,75 @@ impl ObrolanApp {
                         });
                     });
             });
+    }
+
+    /// Petunjuk saat koneksi lama atau gagal: galat terakhir dari pustaka,
+    /// dugaan penyebab, tombol coba lagi, dan jalan pintas ke berkas log.
+    fn bantuan_koneksi(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let lama = self.wait_started.map_or(0, |t| t.elapsed().as_secs());
+        let galat = diag::galat_koneksi_terakhir();
+        if lama < 12 && galat.is_none() {
+            return;
+        }
+        ui.add_space(12.0);
+        ui.scope(|ui| {
+            ui.set_max_width(520.0);
+            match &galat {
+                Some(g) => {
+                    ui.label(
+                        RichText::new("Koneksi ke WhatsApp gagal. Pesan dari server:")
+                            .font(theme::font_semibold(14.0))
+                            .color(pal.danger),
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(g).size(13.0).color(pal.text_secondary))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                    if let Some(dugaan) = diag::dugaan_penyebab(g) {
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(dugaan).size(13.5).color(pal.text))
+                                .wrap(),
+                        );
+                    }
+                }
+                None => {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "Sudah {lama} detik dan server belum menjawab. Pastikan internet \
+                                 aktif. Bila memakai VPN, proxy, atau antivirus yang memindai \
+                                 HTTPS, coba matikan dulu."
+                            ))
+                            .size(13.5)
+                            .color(pal.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, pal, "Coba lagi").clicked() {
+                    diag::hapus_galat();
+                    self.wait_started = Some(Instant::now());
+                    self.command(Command::Restart);
+                }
+                if let Some(dir) = self.data_dir.clone()
+                    && ui.button("Buka folder log").clicked()
+                {
+                    buka_folder(&dir);
+                }
+            });
+            if let Some(dir) = &self.data_dir {
+                ui.label(
+                    RichText::new(format!("Log: {}", dir.join("obrolan.log").display()))
+                        .size(12.0)
+                        .color(pal.text_secondary),
+                );
+            }
+        });
     }
 
     fn pairing_steps(ui: &mut egui::Ui, pal: &Palette) {
@@ -551,9 +653,16 @@ impl ObrolanApp {
             Phase::Pairing { .. } => return,
         };
         let galat = matches!(self.state.phase, Phase::Fatal(_));
+        let koneksi = matches!(
+            self.state.phase,
+            Phase::Starting | Phase::Connecting | Phase::Offline
+        );
         ui.add(egui::Label::new(RichText::new(teks).size(13.0).color(warna)).wrap());
         if galat && ui.small_button("Coba lagi").clicked() {
             self.command(Command::Restart);
+        }
+        if koneksi {
+            self.bantuan_koneksi(ui, pal);
         }
         ui.add_space(6.0);
     }
@@ -1252,6 +1361,19 @@ fn bubble(
     }
 }
 
+/// Membuka folder di pengelola berkas sistem (Explorer di Windows).
+fn buka_folder(path: &Path) {
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let program = "xdg-open";
+    if let Err(e) = std::process::Command::new(program).arg(path).spawn() {
+        log::warn!("tidak bisa membuka folder: {e}");
+    }
+}
+
 /// Teks satu baris yang dipotong dengan "…" bila melebihi lebar.
 fn satu_baris(
     ui: &egui::Ui,
@@ -1392,6 +1514,24 @@ mod tests {
         assert!(ada(&teks, "Tautkan perangkat ini"));
         assert!(ada(&teks, "Menyiapkan"));
         assert!(ada(&teks, "tidak resmi"));
+    }
+
+    #[test]
+    fn menunggu_lama_menampilkan_petunjuk_dan_tombol_coba_lagi() {
+        let mut app = app_uji();
+        app.set_data_dir(PathBuf::from("/data/Obrolan"));
+        app.state.apply(BackendEvent::Ready { paired: false });
+        // Baru menunggu sebentar: belum ada petunjuk.
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "Menunggu kode QR"));
+        assert!(!ada(&teks, "server belum menjawab"));
+        // Sudah lama: petunjuk, tombol, dan lokasi log tampil.
+        app.set_waiting_for(Duration::from_secs(30));
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "server belum menjawab") || ada(&teks, "Koneksi ke WhatsApp gagal"));
+        assert!(ada(&teks, "Coba lagi"));
+        assert!(ada(&teks, "Buka folder log"));
+        assert!(ada(&teks, "obrolan.log"));
     }
 
     #[test]
