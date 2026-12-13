@@ -50,6 +50,11 @@ impl DataDirs {
         self.root.join("sesi.db")
     }
 
+    /// Folder cache foto profil.
+    pub fn photo_dir(&self) -> PathBuf {
+        self.root.join("foto")
+    }
+
     /// Database riwayat pesan milik aplikasi ini.
     pub fn history_db(&self) -> PathBuf {
         self.root.join("riwayat.db")

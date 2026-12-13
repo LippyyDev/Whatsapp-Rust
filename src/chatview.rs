@@ -7,6 +7,7 @@ use eframe::egui::{
     Stroke, pos2, vec2,
 };
 
+use crate::avatar::AvatarView;
 use crate::format;
 use crate::icons;
 use crate::model::{
@@ -81,9 +82,11 @@ pub fn job_dari_potongan(
 }
 
 /// Satu pesan di percakapan: gelembung, plus avatar pengirim di grup.
+#[allow(clippy::too_many_arguments)]
 pub fn message_row(
     ui: &mut egui::Ui,
     pal: &Palette,
+    view: &AvatarView,
     names: &NameBook,
     msg: &ChatMessage,
     kind: ChatKind,
@@ -104,8 +107,7 @@ pub fn message_row(
             if grup_masuk {
                 let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
                 if awal {
-                    let (bg, fg) = theme::avatar_colors(&msg.sender, pal.dark);
-                    icons::avatar(ui.painter(), rect.center(), 14.0, bg, fg, false);
+                    view.gambar(ui, rect.center(), 14.0, &msg.sender, false, pal);
                 }
             }
             bubble(ui, pal, names, msg, kind, awal, offset, maks);

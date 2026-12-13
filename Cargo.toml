@@ -21,6 +21,8 @@ eframe = { version = "0.38", default-features = false, features = [
     "x11",
 ] }
 qrcode = { version = "0.15", default-features = false }
+# Hanya dekoder yang dibutuhkan (foto profil JPEG, gambar PNG/WebP); tanpa pengkode.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # Versi 0.43 dipilih karena memakai libsqlite3-sys 0.40, sama dengan whatsapp-rust 0.8.
 # Cargo hanya mengizinkan satu salinan SQLite di dalam satu program.
 rusqlite = { version = "0.43", features = ["bundled"] }

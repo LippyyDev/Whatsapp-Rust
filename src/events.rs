@@ -10,6 +10,8 @@ pub enum Command {
         chat_id: ChatId,
         text: String,
     },
+    /// Minta foto profil untuk (JID, apakah grup). Diantrekan dan dibatasi lajunya.
+    Avatars(Vec<(String, bool)>),
     /// Cabut perangkat dari akun, hapus sesi dan riwayat lokal, mulai dari awal.
     Logout,
     /// Mulai ulang sesi tanpa menghapus apa pun (mis. setelah QR kedaluwarsa).
@@ -61,6 +63,15 @@ pub enum BackendEvent {
     /// Banyak data berubah sekaligus di penyimpanan (riwayat, daftar grup);
     /// UI sebaiknya memuat ulang dari penyimpanan.
     Reload,
+    /// Foto profil (berkas gambar mentah) untuk sebuah kontak atau grup.
+    Avatar {
+        jid: String,
+        bytes: Vec<u8>,
+    },
+    /// Kontak/grup tidak punya foto atau tidak boleh dilihat.
+    AvatarKosong {
+        jid: String,
+    },
     /// Kemajuan sinkronisasi riwayat, 0 sampai 100.
     HistoryProgress(u32),
     /// Informasi atau galat ringan untuk ditampilkan ke pengguna.

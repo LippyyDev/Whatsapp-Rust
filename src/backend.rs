@@ -22,6 +22,7 @@ use whatsapp_rust::prelude::*;
 use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 use whatsapp_rust::{HookError, InboundDurabilityHook};
 
+use crate::avatar::{self, CacheFoto, IsiCache};
 use crate::convert::{self, NameOffer};
 use crate::events::{BackendEvent, Command};
 use crate::model::{ChatId, ChatKind, ChatMessage, MessageStatus, SENDER_SAYA};
@@ -528,6 +529,7 @@ async fn after_fatal(
             Command::SendText { .. } => emit.emit(BackendEvent::Notice(
                 "Belum tersambung, pesan tidak dikirim.".into(),
             )),
+            Command::Avatars(_) => {}
         }
     }
     SessionEnd::Quit
@@ -558,6 +560,124 @@ async fn build_bot(dirs: &DataDirs, shared: &Arc<Shared>) -> Result<Bot, String>
         .map_err(|e| format!("Gagal menyiapkan klien WhatsApp: {e}"))
 }
 
+struct PermintaanAvatar {
+    jid: String,
+    grup: bool,
+}
+
+/// Jeda antar permintaan foto ke server, supaya tidak tampak seperti pemindaian.
+const JEDA_ANTAR_FOTO: Duration = Duration::from_millis(250);
+/// Jeda bila server menolak/membatasi permintaan foto.
+const JEDA_SETELAH_GALAT_FOTO: Duration = Duration::from_secs(45);
+
+/// Mengambil foto profil dari server: mencari alamatnya lalu mengunduh.
+/// `Ok(None)` berarti memang tidak ada foto atau tidak boleh dilihat.
+async fn ambil_foto_dari_server(
+    client: &Client,
+    permintaan: &PermintaanAvatar,
+) -> Result<Option<Vec<u8>>, String> {
+    use whatsapp_rust::http::HttpRequest;
+    use whatsapp_rust::wacore::iq::contacts::ProfilePictureLookup;
+    use whatsapp_rust::{ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
+
+    let jid: Jid = permintaan
+        .jid
+        .parse()
+        .map_err(|e| format!("JID tidak valid: {e}"))?;
+    let target = if permintaan.grup {
+        ProfilePictureTarget::Group(&jid)
+    } else {
+        ProfilePictureTarget::Contact(&jid)
+    };
+    let hasil = tokio::time::timeout(
+        Duration::from_secs(20),
+        client.pictures().lookup(ProfilePictureRequest::new(
+            target,
+            ProfilePictureType::Preview,
+        )),
+    )
+    .await
+    .map_err(|_| "waktu habis mencari foto".to_owned())?
+    .map_err(|e| e.to_string())?;
+
+    let ProfilePictureLookup::Found(foto) = hasil else {
+        return Ok(None);
+    };
+    if !avatar::url_foto_aman(&foto.url) {
+        return Err("alamat foto bukan milik WhatsApp".to_owned());
+    }
+    let respons = tokio::time::timeout(
+        Duration::from_secs(20),
+        client.http_client().execute(HttpRequest::get(foto.url)),
+    )
+    .await
+    .map_err(|_| "waktu habis mengunduh foto".to_owned())?
+    .map_err(|e| e.to_string())?;
+    if respons.status_code == 200 && !respons.body.is_empty() {
+        Ok(Some(respons.body))
+    } else {
+        Err(format!("unduh foto: HTTP {}", respons.status_code))
+    }
+}
+
+/// Pekerja antrean foto profil. Tiap JID dicoba sekali per sesi (kecuali gagal
+/// sementara), cache disk dicek lebih dulu, dan laju ke server dibatasi.
+async fn pekerja_avatar(
+    client: Arc<Client>,
+    emit: Emitter,
+    cache: CacheFoto,
+    mut antrean: UnboundedReceiver<PermintaanAvatar>,
+) {
+    let mut sudah: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut tunda_sampai: Option<tokio::time::Instant> = None;
+    while let Some(permintaan) = antrean.recv().await {
+        if !sudah.insert(permintaan.jid.clone()) {
+            continue;
+        }
+        let jid = permintaan.jid.clone();
+        let c = cache.clone();
+        let nama = jid.clone();
+        let isi = tokio::task::spawn_blocking(move || c.baca(&nama, SystemTime::now()))
+            .await
+            .unwrap_or(IsiCache::Belum);
+        match isi {
+            IsiCache::Foto(bytes) => {
+                emit.emit(BackendEvent::Avatar { jid, bytes });
+                continue;
+            }
+            IsiCache::Kosong => {
+                emit.emit(BackendEvent::AvatarKosong { jid });
+                continue;
+            }
+            IsiCache::Belum => {}
+        }
+        if let Some(t) = tunda_sampai.take() {
+            tokio::time::sleep_until(t).await;
+        }
+        match ambil_foto_dari_server(&client, &permintaan).await {
+            Ok(Some(bytes)) => {
+                let c = cache.clone();
+                let (nama, salinan) = (jid.clone(), bytes.clone());
+                let _ = tokio::task::spawn_blocking(move || c.simpan(&nama, &salinan)).await;
+                emit.emit(BackendEvent::Avatar { jid, bytes });
+            }
+            Ok(None) => {
+                let c = cache.clone();
+                let nama = jid.clone();
+                let _ = tokio::task::spawn_blocking(move || c.simpan_kosong(&nama)).await;
+                emit.emit(BackendEvent::AvatarKosong { jid });
+            }
+            Err(e) => {
+                log::warn!("foto profil belum bisa diambil: {e}");
+                // Boleh dicoba lagi nanti, tetapi beri jeda agar tidak memberati server.
+                sudah.remove(&jid);
+                tunda_sampai = Some(tokio::time::Instant::now() + JEDA_SETELAH_GALAT_FOTO);
+            }
+        }
+        tokio::time::sleep(JEDA_ANTAR_FOTO).await;
+    }
+}
+
 /// Menghapus sesi dan riwayat lokal. Penanda ditulis dulu dan baru dicabut
 /// setelah keduanya berhasil, sehingga bila proses mati di tengah jalan atau
 /// berkas masih terkunci, penghapusan diselesaikan saat aplikasi dibuka lagi.
@@ -571,6 +691,12 @@ async fn wipe_everything(dirs: &DataDirs, store: &SharedStore) -> Result<(), Str
     .map_err(|e| format!("tugas penghapusan terhenti: {e}"))?
     .map_err(|e| format!("berkas sesi masih terkunci atau tidak bisa dihapus ({e})"))?;
     db(store, |s| s.clear_all()).await?;
+    // Foto profil kontak juga data pribadi; hapus bersama riwayat (sebisanya).
+    if let Err(e) = std::fs::remove_dir_all(dirs.photo_dir())
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("foto profil lokal belum bisa dihapus: {e}");
+    }
     paths::clear_pending_wipe(dirs).map_err(|e| format!("tidak bisa mencabut penanda: {e}"))?;
     Ok(())
 }
@@ -622,9 +748,22 @@ async fn run_session(
     emit.emit(BackendEvent::Ready { paired });
 
     let mut sends: JoinSet<()> = JoinSet::new();
+    // Pekerja foto profil hidup selama sesi dan dihentikan bersama `sends`.
+    let (avatar_tx, avatar_rx) = unbounded_channel();
+    sends.spawn(pekerja_avatar(
+        client.clone(),
+        emit.clone(),
+        CacheFoto::new(dirs.photo_dir()),
+        avatar_rx,
+    ));
     loop {
         tokio::select! {
             command = commands.recv() => match command {
+                Some(Command::Avatars(daftar)) => {
+                    for (jid, grup) in daftar {
+                        let _ = avatar_tx.send(PermintaanAvatar { jid, grup });
+                    }
+                }
                 Some(Command::SendText { chat_id, text }) => {
                     queue_send(&client, &shared, &mut sends, chat_id, text).await;
                 }

@@ -9,6 +9,7 @@
 //! - [`paths`]: lokasi data dan penghapusan sesi
 
 pub mod app;
+pub mod avatar;
 pub mod backend;
 pub mod chatview;
 pub mod convert;

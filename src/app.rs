@@ -2,6 +2,8 @@
 //! [`crate::state`] dan [`crate::store`]; di sini hanya menggambar dan
 //! meneruskan klik pengguna.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
@@ -9,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Layout, Margin, Pos2, RichText, Sense, Vec2, pos2, vec2};
 
+use crate::avatar::{self, AvatarSlot, AvatarView};
 use crate::backend::Backend;
 use crate::chatview;
 use crate::diag;
@@ -51,6 +54,8 @@ pub struct ObrolanApp {
     data_dir: Option<PathBuf>,
     /// Tema yang terakhir diterapkan ke bilah judul (`true` = gelap).
     tema_bilah_judul: Option<bool>,
+    /// Foto profil per JID (menunggu, kosong, atau tekstur siap pakai).
+    avatars: HashMap<String, AvatarSlot>,
 }
 
 impl ObrolanApp {
@@ -73,6 +78,7 @@ impl ObrolanApp {
             wait_started: None,
             data_dir: None,
             tema_bilah_judul: None,
+            avatars: HashMap::new(),
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -158,14 +164,34 @@ impl ObrolanApp {
         }
     }
 
+    /// Mendekode foto profil dari backend menjadi tekstur. Foto rusak dianggap kosong.
+    pub fn terima_foto(&mut self, ctx: &egui::Context, jid: String, bytes: &[u8]) {
+        match avatar::dekode_gambar(bytes, 160) {
+            Ok(d) => {
+                let gambar = egui::ColorImage::from_rgba_unmultiplied([d.lebar, d.tinggi], &d.rgba);
+                let tekstur =
+                    ctx.load_texture(format!("foto-{jid}"), gambar, egui::TextureOptions::LINEAR);
+                self.avatars.insert(jid, AvatarSlot::Tekstur(tekstur));
+            }
+            Err(e) => {
+                log::warn!("foto profil tidak bisa dibaca: {e}");
+                self.avatars.insert(jid, AvatarSlot::Kosong);
+            }
+        }
+    }
+
     /// Mengambil semua kabar yang menunggu dari backend.
-    pub fn pump(&mut self) {
+    pub fn pump(&mut self, ctx: &egui::Context) {
         loop {
             let event = match &self.backend {
                 Some(backend) => backend.events.try_recv(),
                 None => return,
             };
             match event {
+                Ok(BackendEvent::Avatar { jid, bytes }) => self.terima_foto(ctx, jid, &bytes),
+                Ok(BackendEvent::AvatarKosong { jid }) => {
+                    self.avatars.insert(jid, AvatarSlot::Kosong);
+                }
                 Ok(event) => {
                     let pesan_keluar = matches!(
                         &event,
@@ -226,7 +252,7 @@ impl ObrolanApp {
 
     /// Seluruh tampilan. Dipisah dari `eframe::App::ui` agar bisa diuji tanpa jendela.
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        self.pump();
+        self.pump(&ui.ctx().clone());
         let menunggu = matches!(
             self.state.phase,
             Phase::Starting
@@ -242,10 +268,28 @@ impl ObrolanApp {
             _ => {}
         }
         let pal = Palette::of(ui.visuals().dark_mode);
-        if self.state.paired {
-            self.main_screen(ui, &pal);
-        } else {
-            self.pairing_screen(ui, &pal);
+        // Peta foto dipinjam ke tampilan selama frame ini; permintaan foto yang
+        // belum ada dikumpulkan lalu dikirim ke backend sesudahnya.
+        let avatars = std::mem::take(&mut self.avatars);
+        let minta = RefCell::new(Vec::new());
+        {
+            let view = AvatarView {
+                slots: &avatars,
+                minta: &minta,
+            };
+            if self.state.paired {
+                self.main_screen(ui, &pal, &view);
+            } else {
+                self.pairing_screen(ui, &pal);
+            }
+        }
+        self.avatars = avatars;
+        let minta = minta.into_inner();
+        if !minta.is_empty() {
+            for (jid, _) in &minta {
+                self.avatars.insert(jid.clone(), AvatarSlot::Menunggu);
+            }
+            self.command(Command::Avatars(minta));
         }
         self.logout_dialog(ui.ctx(), &pal);
     }
@@ -499,7 +543,7 @@ impl ObrolanApp {
 
     // ------------------------------------------------------------ layar utama
 
-    fn main_screen(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    fn main_screen(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
         egui::Panel::left("rel")
             .exact_size(LEBAR_REL)
             .resizable(false)
@@ -511,13 +555,13 @@ impl ObrolanApp {
             .default_size(400.0)
             .size_range(300.0..=520.0)
             .frame(egui::Frame::new().fill(pal.list_bg))
-            .show(ui, |ui| self.chat_list(ui, pal));
+            .show(ui, |ui| self.chat_list(ui, pal, view));
         if self.state.open.is_some() {
             egui::Panel::top("header_chat")
                 .exact_size(60.0)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(pal.header_bg))
-                .show(ui, |ui| self.chat_header(ui, pal));
+                .show(ui, |ui| self.chat_header(ui, pal, view));
             egui::Panel::bottom("kotak_ketik")
                 .resizable(false)
                 .show_separator_line(false)
@@ -530,7 +574,7 @@ impl ObrolanApp {
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.chat_bg))
-            .show(ui, |ui| self.conversation(ui, pal));
+            .show(ui, |ui| self.conversation(ui, pal, view));
     }
 
     /// Rel navigasi sempit di kiri: chat (aktif) dan keluar.
@@ -604,7 +648,7 @@ impl ObrolanApp {
         }
     }
 
-    fn chat_list(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    fn chat_list(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
         let mut mau_keluar = false;
         egui::Frame::new()
             .inner_margin(Margin::symmetric(16, 0))
@@ -670,7 +714,7 @@ impl ObrolanApp {
                     let judul = self.state.title_of(&chat.id, chat.kind);
                     let terpilih = dibuka.as_deref() == Some(chat.id.as_str());
                     let waktu = format::chat_list_time(chat.last_timestamp, sekarang, offset);
-                    if chat_row(ui, pal, chat, &judul, &waktu, terpilih).clicked() {
+                    if chat_row(ui, pal, view, chat, &judul, &waktu, terpilih).clicked() {
                         dipilih = Some(chat.clone());
                     }
                 }
@@ -754,7 +798,7 @@ impl ObrolanApp {
         });
     }
 
-    fn chat_header(&self, ui: &mut egui::Ui, pal: &Palette) {
+    fn chat_header(&self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
         let Some(open) = &self.state.open else {
             return;
         };
@@ -769,14 +813,13 @@ impl ObrolanApp {
         };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
         let painter = ui.painter_at(rect);
-        let (bg, fg) = theme::avatar_colors(&open.id, pal.dark);
-        icons::avatar(
-            &painter,
+        view.gambar(
+            ui,
             pos2(rect.left() + 16.0 + 20.0, rect.center().y),
             20.0,
-            bg,
-            fg,
+            &open.id,
             open.kind == ChatKind::Group,
+            pal,
         );
         // Ikon aksi di kanan, seperti WhatsApp. Belum berfungsi: tampil redup.
         let redup = pal.text_secondary.gamma_multiply(0.6);
@@ -827,7 +870,7 @@ impl ObrolanApp {
         );
     }
 
-    fn conversation(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    fn conversation(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
         theme::paint_doodles(&ui.painter_at(ui.max_rect()), ui.max_rect(), pal.doodle);
         if self.state.open.is_none() {
             ui.centered_and_justified(|ui| {
@@ -904,6 +947,7 @@ impl ObrolanApp {
                             chatview::message_row(
                                 ui,
                                 pal,
+                                view,
                                 names,
                                 msg,
                                 open.kind,
@@ -1172,6 +1216,7 @@ fn date_pill(ui: &mut egui::Ui, pal: &Palette, teks: &str) {
 fn chat_row(
     ui: &mut egui::Ui,
     pal: &Palette,
+    view: &AvatarView,
     chat: &ChatSummary,
     judul: &str,
     waktu: &str,
@@ -1190,14 +1235,13 @@ fn chat_row(
         ui.painter().rect_filled(isi, 10.0, pal.row_hover);
     }
 
-    let (bg, fg) = theme::avatar_colors(&chat.id, pal.dark);
-    icons::avatar(
-        ui.painter(),
+    view.gambar(
+        ui,
         pos2(rect.left() + 20.0 + RADIUS_AVATAR, rect.center().y),
         RADIUS_AVATAR,
-        bg,
-        fg,
+        &chat.id,
         chat.kind == ChatKind::Group,
+        pal,
     );
 
     let kiri = rect.left() + 20.0 + RADIUS_AVATAR * 2.0 + 14.0;
@@ -1591,6 +1635,56 @@ mod tests {
         // Chat pribadi terakhir dari lawan bicara: tanpa awalan.
         assert!(ada(&teks, "Rapat jam 9 ya"));
         assert!(!ada(&teks, "Anda: Rapat"));
+    }
+
+    fn png_uji() -> Vec<u8> {
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            16,
+            16,
+            image::Rgba([200, 80, 40, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+        .unwrap();
+        buf
+    }
+
+    #[test]
+    fn daftar_chat_meminta_foto_untuk_baris_yang_terlihat_sekali_saja() {
+        let mut app = app_online_dengan_data();
+        gambar_teks(&mut app);
+        let diminta: Vec<&String> = app
+            .avatars
+            .iter()
+            .filter(|(_, s)| matches!(s, AvatarSlot::Menunggu))
+            .map(|(j, _)| j)
+            .collect();
+        assert!(diminta.iter().any(|j| j.as_str() == "1203@g.us"));
+        assert!(diminta.iter().any(|j| j.as_str() == "62811@s.whatsapp.net"));
+        // Frame berikutnya tidak meminta lagi (sudah berstatus menunggu).
+        let jumlah = app.avatars.len();
+        gambar_teks(&mut app);
+        assert_eq!(app.avatars.len(), jumlah);
+    }
+
+    #[test]
+    fn foto_yang_diterima_menjadi_tekstur_dan_yang_rusak_menjadi_kosong() {
+        let ctx = egui::Context::default();
+        let mut app = app_online_dengan_data();
+        app.terima_foto(&ctx, "62811@s.whatsapp.net".into(), &png_uji());
+        assert!(matches!(
+            app.avatars.get("62811@s.whatsapp.net"),
+            Some(AvatarSlot::Tekstur(_))
+        ));
+        app.terima_foto(&ctx, "1203@g.us".into(), b"bukan gambar");
+        assert!(matches!(
+            app.avatars.get("1203@g.us"),
+            Some(AvatarSlot::Kosong)
+        ));
+        // Dengan foto di tangan, layar tetap tergambar tanpa panik (chat terbuka juga).
+        app.open_chat_by_id("62811@s.whatsapp.net");
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "Budi Santoso"));
     }
 
     #[test]

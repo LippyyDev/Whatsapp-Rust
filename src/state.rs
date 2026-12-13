@@ -233,6 +233,8 @@ impl AppState {
                 self.names.offer(&jid, &name, source);
             }
             BackendEvent::Reload => effects.push(Effect::Reload),
+            // Foto profil ditangani tampilan (tekstur), bukan keadaan chat.
+            BackendEvent::Avatar { .. } | BackendEvent::AvatarKosong { .. } => {}
             BackendEvent::HistoryProgress(percent) => {
                 self.history_progress = if percent >= 100 { None } else { Some(percent) };
             }

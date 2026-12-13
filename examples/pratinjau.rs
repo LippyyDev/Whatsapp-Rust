@@ -232,6 +232,7 @@ fn main() -> eframe::Result {
         opsi,
         Box::new(move |cc| {
             ObrolanApp::setup(&cc.egui_ctx);
+            let ctx = cc.egui_ctx.clone();
             let mut app = ObrolanApp::new(data_contoh(), None, None);
             match layar.as_str() {
                 "qr" => {
@@ -264,6 +265,27 @@ fn main() -> eframe::Result {
                         _ => {}
                     }
                 }
+            }
+            // Foto profil buatan (gradien warna) agar tampilan avatar bulat terlihat.
+            for (jid, a, b) in [
+                (BUDI, [230u8, 160, 60], [200u8, 60, 90]),
+                (GRUP, [60, 150, 220], [40, 200, 160]),
+                (
+                    "62822000222@s.whatsapp.net",
+                    [150, 90, 220],
+                    [230, 120, 180],
+                ),
+            ] {
+                let mut png = Vec::new();
+                let gambar = image::RgbaImage::from_fn(96, 96, |x, y| {
+                    let t = (x + y) as f32 / 190.0;
+                    let m = |i: usize| (f32::from(a[i]) * (1.0 - t) + f32::from(b[i]) * t) as u8;
+                    image::Rgba([m(0), m(1), m(2), 255])
+                });
+                image::DynamicImage::ImageRgba8(gambar)
+                    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                    .unwrap();
+                app.terima_foto(&ctx, jid.to_owned(), &png);
             }
             Ok(Box::new(app))
         }),
