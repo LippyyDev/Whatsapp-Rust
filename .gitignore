@@ -1,0 +1,10 @@
+/target
+
+# Sesi dan data WhatsApp: jangan pernah di-commit
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite*
+/data/
+.env
