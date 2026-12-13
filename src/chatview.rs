@@ -10,9 +10,10 @@ use eframe::egui::{
 use crate::avatar::AvatarView;
 use crate::format;
 use crate::icons;
+use crate::media::{self as lampiran, MediaSlot, MediaView};
 use crate::model::{
-    ChatKind, ChatMessage, MessageStatus, NameBook, Quote, SENDER_SAYA, TEKS_DIHAPUS_MASUK,
-    TEKS_DIHAPUS_SAYA, display_title, sender_label,
+    ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameBook, Quote, SENDER_SAYA,
+    TEKS_DIHAPUS_MASUK, TEKS_DIHAPUS_SAYA, display_title, durasi, sender_label, ukuran_berkas,
 };
 use crate::richtext::{self, Potongan};
 use crate::theme::{self, Palette};
@@ -102,7 +103,7 @@ pub fn message_row(
     let maks = (lebar * porsi).clamp(200.0, 900.0);
     if msg.from_me {
         ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
-            bubble(ui, pal, names, msg, kind, awal, offset, maks);
+            bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks);
         });
     } else {
         ui.horizontal_top(|ui| {
@@ -113,7 +114,7 @@ pub fn message_row(
                     view.gambar(ui, rect.center(), 14.0, &msg.sender, false, pal);
                 }
             }
-            bubble(ui, pal, names, msg, kind, awal, offset, maks);
+            bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks);
         });
     }
 }
@@ -151,6 +152,7 @@ fn nama_kutipan(q: &Quote, names: &NameBook) -> String {
 fn bubble(
     ui: &mut egui::Ui,
     pal: &Palette,
+    mv: Option<&MediaView>,
     names: &NameBook,
     msg: &ChatMessage,
     kind: ChatKind,
@@ -167,6 +169,21 @@ fn bubble(
         pal.bubble_in
     };
     let maks_dalam = (maks_luar - 2.0 * PAD_X).max(80.0);
+    let media = msg.media.as_deref().filter(|_| !msg.deleted);
+    if let Some(m) = media
+        && m.jenis == JenisMedia::Stiker
+        && msg.quote.is_none()
+    {
+        bubble_stiker(ui, pal, mv, msg, m, kind, offset);
+        return;
+    }
+    // Lampiran bergambar (foto, video, GIF, lokasi) mengisi lebar gelembung.
+    let bergambar = media.is_some_and(|m| {
+        matches!(
+            m.jenis,
+            JenisMedia::Gambar | JenisMedia::Video | JenisMedia::Gif
+        ) || (m.jenis == JenisMedia::Lokasi && m.thumb.is_some())
+    });
 
     // Isi teks: pesan dihapus diganti keterangan; selain itu berformat.
     let (potongan, galley_isi, ukuran_isi) = if msg.deleted {
@@ -261,7 +278,15 @@ fn bubble(
     if msg.forwarded && !msg.deleted {
         perlu = perlu.max(96.0);
     }
+    if let Some(m) = media {
+        let lebar_media: f32 = if bergambar { 300.0 } else { 270.0 };
+        perlu = perlu.max(lebar_media.min(maks_dalam));
+        let _ = m;
+    }
     let perlu = perlu.min(maks_dalam);
+    // Foto tanpa keterangan: jam ditaruh di atas foto, seperti WhatsApp.
+    let meta_di_gambar = bergambar && teks_kosong;
+    let sebaris = sebaris && !meta_di_gambar;
 
     // Sudut yang "menempel" ke pengirim pada pesan pertama dalam rangkaian.
     let radius = match (awal, msg.from_me) {
@@ -296,6 +321,7 @@ fn bubble(
             // Isi gelembung selalu vertikal dan rata kiri, apa pun tata letak induknya.
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
+                let ada_nama = baris_nama.is_some();
                 if let Some((utama, profil)) = baris_nama {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 14.0;
@@ -320,6 +346,14 @@ fn bubble(
                 }
                 if let Some(q) = kutipan {
                     kotak_kutipan(ui, pal, names, q, msg.from_me, perlu, lebar_dalam_kutipan);
+                }
+                let mut rect_media = None;
+                if let Some(m) = media {
+                    let pertama = !ada_nama && !msg.forwarded && kutipan.is_none();
+                    rect_media = Some(kotak_media(ui, pal, mv, msg, m, perlu, pertama));
+                    if !teks_kosong {
+                        ui.add_space(3.0);
+                    }
                 }
 
                 let kiri;
@@ -357,6 +391,10 @@ fn bubble(
                 } else {
                     kiri = ui.next_widget_position().x;
                     bawah = ui.min_rect().bottom();
+                }
+                if meta_di_gambar && let Some(r) = rect_media {
+                    meta_di_atas_gambar(ui, pal, msg, r, galley_jam.clone());
+                    return;
                 }
                 if !sebaris {
                     ui.add_space(tinggi_meta);
@@ -415,6 +453,489 @@ fn bubble(
         ui.painter()
             .add(PathShape::convex_polygon(titik, warna_isi, Stroke::NONE));
     }
+}
+
+/// Area gambar yang memotong tekstur agar menutupi `rect` (seperti
+/// `object-fit: cover`), dengan sudut membulat.
+fn gambar_menutupi(ui: &egui::Ui, tekstur: &egui::TextureHandle, rect: egui::Rect, sudut: u8) {
+    let [tw, th]: [f32; 2] = tekstur.resolution_vec2().max(vec2(1.0, 1.0)).into();
+    let skala = (rect.width() / tw).max(rect.height() / th);
+    let (lu, tu) = (rect.width() / skala / tw, rect.height() / skala / th);
+    let uv = egui::Rect::from_center_size(pos2(0.5, 0.5), vec2(lu, tu));
+    egui::Image::from_texture(tekstur)
+        .uv(uv)
+        .corner_radius(sudut)
+        .paint_at(ui, rect);
+}
+
+/// Lingkaran gelap transparan dengan ikon di tengahnya (putar/unduh/coba lagi).
+fn tombol_bulat(p: &egui::Painter, c: Pos2, r: f32) {
+    p.circle_filled(c, r, Color32::from_black_alpha(140));
+}
+
+/// Lampiran di dalam gelembung. Mengembalikan kotak tempat lampiran digambar.
+fn kotak_media(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    mv: Option<&MediaView>,
+    msg: &ChatMessage,
+    m: &InfoMedia,
+    lebar: f32,
+    pertama: bool,
+) -> egui::Rect {
+    let slot = mv.and_then(|v| v.slot(&msg.chat_id, &msg.id));
+    let minta = |buka: bool| {
+        if let Some(v) = mv {
+            v.minta(&msg.chat_id, &msg.id, buka);
+        }
+    };
+    // Foto dan stiker diunduh otomatis begitu terlihat.
+    if m.jenis.unduh_otomatis() && slot.is_none() && ui.is_rect_visible(ui.max_rect()) {
+        minta(false);
+    }
+    match m.jenis {
+        JenisMedia::Gambar | JenisMedia::Video | JenisMedia::Gif => {
+            let (l, t) = lampiran::ukuran_tampil(m.lebar, m.tinggi, lebar);
+            let (rect, resp) = ui.allocate_exact_size(vec2(l, t), Sense::click());
+            // Foto hampir memenuhi gelembung: hanya 4 px dari tepinya.
+            let mut tampil = rect.expand2(vec2(5.0, 0.0));
+            if pertama {
+                tampil.min.y -= 2.0;
+            }
+            // Tanpa keterangan, foto juga mendekati tepi bawah gelembung.
+            if msg.text.is_empty() {
+                tampil.max.y += 3.0;
+            }
+            let penuh = match slot {
+                Some(MediaSlot::Gambar { tekstur, .. }) => Some(tekstur.clone()),
+                _ => None,
+            };
+            let tekstur = penuh.clone().or_else(|| {
+                mv.and_then(|v| v.thumb(ui.ctx(), &msg.chat_id, &msg.id, m.thumb.as_deref()))
+            });
+            match &tekstur {
+                Some(t) => gambar_menutupi(ui, t, tampil, 6),
+                None => {
+                    ui.painter().rect_filled(tampil, 6, pal.input_bg);
+                }
+            }
+            let p = ui.painter().clone();
+            let p = &p;
+            let pusat = tampil.center();
+            match (m.jenis, slot) {
+                (_, Some(MediaSlot::Menunggu)) => {
+                    tombol_bulat(p, pusat, 22.0);
+                    ui.put(
+                        egui::Rect::from_center_size(pusat, vec2(24.0, 24.0)),
+                        egui::Spinner::new().size(22.0).color(Color32::WHITE),
+                    );
+                }
+                (_, Some(MediaSlot::Gagal(e))) => {
+                    tombol_bulat(p, pusat, 22.0);
+                    icons::unduh(p, pusat, 22.0, Color32::WHITE);
+                    resp.clone()
+                        .on_hover_text(format!("{e}\nKlik untuk mencoba lagi."));
+                }
+                (JenisMedia::Video | JenisMedia::Gif, _) => {
+                    tombol_bulat(p, pusat, 24.0);
+                    icons::play(p, pusat + vec2(1.5, 0.0), 26.0, Color32::WHITE);
+                }
+                (_, None) if penuh.is_none() => {
+                    tombol_bulat(p, pusat, 22.0);
+                    icons::unduh(p, pusat, 22.0, Color32::WHITE);
+                }
+                _ => {}
+            }
+            // Durasi video di kiri bawah.
+            if matches!(m.jenis, JenisMedia::Video | JenisMedia::Gif) {
+                let label = if m.jenis == JenisMedia::Gif {
+                    "GIF".to_owned()
+                } else {
+                    durasi(m.detik)
+                };
+                let g = p.layout_no_wrap(label, theme::font(11.5), Color32::WHITE);
+                let pos = pos2(tampil.left() + 8.0, tampil.bottom() - 6.0 - g.size().y);
+                let latar =
+                    egui::Rect::from_min_size(pos - vec2(4.0, 1.0), g.size() + vec2(8.0, 2.0));
+                p.rect_filled(latar, 4, Color32::from_black_alpha(110));
+                p.galley(pos, g, Color32::WHITE);
+            }
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                minta(true);
+            }
+            tampil
+        }
+        JenisMedia::Lokasi => {
+            let (lat_lon, alamat) = m
+                .detail
+                .as_deref()
+                .and_then(|d| d.split_once('\n'))
+                .unwrap_or(("", ""));
+            let mut atas = None;
+            if let Some(t) =
+                mv.and_then(|v| v.thumb(ui.ctx(), &msg.chat_id, &msg.id, m.thumb.as_deref()))
+            {
+                let (rect, _) = ui.allocate_exact_size(vec2(lebar, lebar * 0.55), Sense::hover());
+                let mut tampil = rect.expand2(vec2(5.0, 0.0));
+                if pertama {
+                    tampil.min.y -= 2.0;
+                }
+                gambar_menutupi(ui, &t, tampil, 6);
+                icons::pin(
+                    ui.painter(),
+                    tampil.center(),
+                    30.0,
+                    pal.danger,
+                    Color32::WHITE,
+                );
+                atas = Some(tampil);
+            }
+            let baris = ui.horizontal(|ui| {
+                if atas.is_none() {
+                    let (r, _) = ui.allocate_exact_size(vec2(26.0, 30.0), Sense::hover());
+                    icons::pin(
+                        ui.painter(),
+                        r.center(),
+                        26.0,
+                        pal.danger,
+                        warna_gelembung(pal, msg),
+                    );
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let judul = m.nama.as_deref().unwrap_or("Lokasi");
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(judul)
+                                .font(theme::font_semibold(14.0))
+                                .color(pal.text),
+                        )
+                        .truncate(),
+                    );
+                    if !alamat.trim().is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(alamat).size(12.5).color(pal.text_secondary),
+                            )
+                            .truncate(),
+                        );
+                    }
+                });
+            });
+            let rect = atas.map_or(baris.response.rect, |a| a.union(baris.response.rect));
+            let resp = ui.interact(
+                rect,
+                ui.scope_id().with(("lokasi", &msg.id)),
+                Sense::click(),
+            );
+            if !lat_lon.is_empty() {
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                        "https://www.google.com/maps/search/?api=1&query={lat_lon}"
+                    )));
+                }
+            }
+            atas.unwrap_or(rect)
+        }
+        JenisMedia::Polling => {
+            let r = ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.add(
+                    egui::Label::new(theme::job_teks(
+                        m.nama.as_deref().unwrap_or("Polling"),
+                        theme::font_semibold(14.5),
+                        pal.text,
+                        lebar,
+                    ))
+                    .wrap(),
+                );
+                ui.label(
+                    RichText::new("Pilih satu atau lebih")
+                        .size(12.0)
+                        .color(pal.text_secondary),
+                );
+                for opsi in m.detail.as_deref().unwrap_or("").lines() {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                        ui.painter().circle_stroke(
+                            r.center(),
+                            8.0,
+                            Stroke::new(1.5, pal.text_secondary),
+                        );
+                        ui.add(
+                            egui::Label::new(theme::job_teks(
+                                opsi,
+                                theme::font(14.0),
+                                pal.text,
+                                lebar - 30.0,
+                            ))
+                            .wrap(),
+                        );
+                    });
+                }
+                ui.label(
+                    RichText::new("Untuk memilih dan melihat hasil, buka di ponsel.")
+                        .size(11.5)
+                        .italics()
+                        .color(pal.text_secondary),
+                );
+            });
+            r.response.rect
+        }
+        _ => {
+            // Dokumen, audio, pesan suara, kontak: satu baris berikon.
+            let latar = if pal.dark {
+                Color32::from_black_alpha(45)
+            } else {
+                Color32::from_black_alpha(14)
+            };
+            let tinggi = if matches!(m.jenis, JenisMedia::Kontak) {
+                52.0
+            } else {
+                58.0
+            };
+            let (rect, resp) = ui.allocate_exact_size(vec2(lebar, tinggi), Sense::click());
+            let p = ui.painter().clone();
+            let p = &p;
+            p.rect_filled(rect, 6, latar);
+            let ikon_c = pos2(rect.left() + 26.0, rect.center().y);
+            let (judul, sub) = match m.jenis {
+                JenisMedia::Dokumen => {
+                    let nama = m.nama.clone().unwrap_or_else(|| "Dokumen".to_owned());
+                    let ext = nama
+                        .rsplit_once('.')
+                        .map(|(_, e)| e.to_uppercase())
+                        .filter(|e| e.len() <= 5)
+                        .unwrap_or_else(|| "BERKAS".to_owned());
+                    let mut bagian = vec![ext];
+                    if m.detik > 0 {
+                        bagian.push(format!("{} halaman", m.detik));
+                    }
+                    if m.ukuran > 0 {
+                        bagian.push(ukuran_berkas(m.ukuran));
+                    }
+                    icons::dokumen(p, ikon_c, 30.0, pal.text_secondary);
+                    (nama, bagian.join(" • "))
+                }
+                JenisMedia::PesanSuara | JenisMedia::Audio => {
+                    p.circle_filled(ikon_c, 18.0, pal.accent);
+                    icons::play(p, ikon_c + vec2(1.5, 0.0), 22.0, pal.on_accent);
+                    let judul = if m.jenis == JenisMedia::PesanSuara {
+                        "Pesan suara"
+                    } else {
+                        "Audio"
+                    };
+                    let mut sub = durasi(m.detik);
+                    if m.ukuran > 0 {
+                        sub.push_str(&format!(" • {}", ukuran_berkas(m.ukuran)));
+                    }
+                    (judul.to_owned(), sub)
+                }
+                _ => {
+                    let (bg, fg) = theme::avatar_colors(m.nama.as_deref().unwrap_or("?"), pal.dark);
+                    icons::avatar(p, ikon_c, 18.0, bg, fg, false);
+                    (
+                        m.nama.clone().unwrap_or_else(|| "Kontak".to_owned()),
+                        "Kartu kontak".to_owned(),
+                    )
+                }
+            };
+            let kiri = rect.left() + 52.0;
+            let lebar_teks = rect.right() - kiri - 34.0;
+            let gj = p.layout_job(theme::job_teks(
+                &judul,
+                theme::font_semibold(14.0),
+                pal.text,
+                lebar_teks,
+            ));
+            let gs = p.layout_no_wrap(sub, theme::font(12.0), pal.text_secondary);
+            p.galley(
+                pos2(kiri, rect.center().y - gj.size().y + 1.0),
+                gj,
+                pal.text,
+            );
+            p.galley(pos2(kiri, rect.center().y + 3.0), gs, pal.text_secondary);
+            if m.jenis.bisa_diunduh() {
+                let c = pos2(rect.right() - 20.0, rect.center().y);
+                match slot {
+                    Some(MediaSlot::Menunggu) => {
+                        ui.put(
+                            egui::Rect::from_center_size(c, vec2(18.0, 18.0)),
+                            egui::Spinner::new().size(16.0).color(pal.text_secondary),
+                        );
+                    }
+                    Some(MediaSlot::Berkas(_) | MediaSlot::Gambar { .. }) => {}
+                    Some(MediaSlot::Gagal(e)) => {
+                        icons::alert(p, c, 18.0, pal.danger);
+                        resp.clone()
+                            .on_hover_text(format!("{e}\nKlik untuk mencoba lagi."));
+                    }
+                    None => {
+                        p.circle_stroke(c, 13.0, Stroke::new(1.2, pal.text_secondary));
+                        icons::unduh(p, c, 16.0, pal.text_secondary);
+                    }
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    minta(true);
+                }
+                let petunjuk = match m.jenis {
+                    JenisMedia::PesanSuara | JenisMedia::Audio => {
+                        "Klik untuk memutar di pemutar bawaan Windows"
+                    }
+                    _ => "Klik untuk membuka",
+                };
+                resp.on_hover_text(petunjuk);
+            }
+            rect
+        }
+    }
+}
+
+fn warna_gelembung(pal: &Palette, msg: &ChatMessage) -> Color32 {
+    if msg.from_me {
+        pal.bubble_out
+    } else {
+        pal.bubble_in
+    }
+}
+
+/// Jam (dan centang) di pojok kanan bawah foto, di atas latar gelap.
+fn meta_di_atas_gambar(
+    ui: &egui::Ui,
+    pal: &Palette,
+    msg: &ChatMessage,
+    rect: egui::Rect,
+    jam: std::sync::Arc<egui::Galley>,
+) {
+    let p = ui.painter();
+    let lebar_centang = if msg.from_me { 20.0 } else { 0.0 };
+    let ukuran = vec2(jam.size().x + lebar_centang + 12.0, 18.0);
+    let kotak = egui::Rect::from_min_size(rect.max - ukuran - vec2(6.0, 6.0), ukuran);
+    p.rect_filled(kotak, 9, Color32::from_black_alpha(100));
+    p.galley(
+        pos2(kotak.left() + 6.0, kotak.center().y - jam.size().y / 2.0),
+        jam,
+        Color32::WHITE,
+    );
+    if msg.from_me {
+        let status_pal = Palette {
+            text_secondary: Color32::WHITE,
+            ..*pal
+        };
+        gambar_centang(
+            p,
+            &status_pal,
+            msg.status,
+            pos2(kotak.right() - 13.0, kotak.center().y),
+        );
+    }
+}
+
+/// Stiker: tanpa gelembung, ukuran tetap, jam dalam pil kecil di bawahnya.
+fn bubble_stiker(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    mv: Option<&MediaView>,
+    msg: &ChatMessage,
+    m: &InfoMedia,
+    kind: ChatKind,
+    offset: i32,
+) {
+    const SISI: f32 = 160.0;
+    let slot = mv.and_then(|v| v.slot(&msg.chat_id, &msg.id));
+    if slot.is_none()
+        && let Some(v) = mv
+    {
+        v.minta(&msg.chat_id, &msg.id, false);
+    }
+    let _ = kind;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(SISI, SISI), Sense::click());
+        let tekstur = match slot {
+            Some(MediaSlot::Gambar { tekstur, .. }) => Some(tekstur.clone()),
+            _ => mv.and_then(|v| v.thumb(ui.ctx(), &msg.chat_id, &msg.id, m.thumb.as_deref())),
+        };
+        match &tekstur {
+            Some(t) => {
+                // Stiker dipertahankan rasionya (contain), tanpa dipotong.
+                let [tw, th]: [f32; 2] = t.resolution_vec2().max(vec2(1.0, 1.0)).into();
+                let skala = (SISI / tw).min(SISI / th);
+                let r = egui::Rect::from_center_size(rect.center(), vec2(tw * skala, th * skala));
+                egui::Image::from_texture(t).paint_at(ui, r);
+            }
+            None => {
+                ui.painter().rect_filled(rect, 12, pal.input_bg);
+                let g = ui.painter().layout_no_wrap(
+                    "Stiker".to_owned(),
+                    theme::font(12.5),
+                    pal.text_secondary,
+                );
+                let pos = rect.center() - g.size() / 2.0;
+                ui.painter().galley(pos, g, pal.text_secondary);
+                if matches!(slot, Some(MediaSlot::Menunggu)) {
+                    ui.put(
+                        egui::Rect::from_center_size(
+                            rect.center() + vec2(0.0, 22.0),
+                            vec2(16.0, 16.0),
+                        ),
+                        egui::Spinner::new().size(14.0).color(pal.text_secondary),
+                    );
+                }
+            }
+        }
+        if let Some(MediaSlot::Gagal(e)) = slot {
+            resp.clone()
+                .on_hover_text(format!("Stiker belum bisa diunduh: {e}"));
+        }
+        if m.animasi {
+            resp.clone()
+                .on_hover_text("Stiker bergerak ditampilkan sebagai gambar diam.");
+        }
+        if resp.clicked()
+            && let Some(v) = mv
+        {
+            v.minta(&msg.chat_id, &msg.id, true);
+        }
+        // Jam dalam pil berwarna gelembung, rata kanan di bawah stiker.
+        let jam = ui.painter().layout_no_wrap(
+            format::clock(msg.timestamp, offset),
+            theme::font(11.0),
+            pal.text_secondary,
+        );
+        let lebar_centang = if msg.from_me { 18.0 } else { 0.0 };
+        let ukuran = vec2(jam.size().x + lebar_centang + 12.0, 18.0);
+        let (baris, _) = ui.allocate_exact_size(vec2(SISI, ukuran.y), Sense::hover());
+        let kotak = if msg.from_me {
+            egui::Rect::from_min_size(pos2(baris.right() - ukuran.x, baris.top()), ukuran)
+        } else {
+            egui::Rect::from_min_size(baris.min, ukuran)
+        };
+        let p = ui.painter().clone();
+        p.rect_filled(kotak, 9, warna_gelembung(pal, msg));
+        p.galley(
+            pos2(kotak.left() + 6.0, kotak.center().y - jam.size().y / 2.0),
+            jam,
+            pal.text_secondary,
+        );
+        if msg.from_me {
+            gambar_centang(
+                &p,
+                pal,
+                msg.status,
+                pos2(kotak.right() - 12.0, kotak.center().y),
+            );
+        }
+    });
 }
 
 /// Blok kutipan balasan di atas teks: batang berwarna di kiri, nama, dan isi.

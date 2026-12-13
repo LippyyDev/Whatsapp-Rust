@@ -114,6 +114,160 @@ pub struct ChatMessage {
     pub edited: bool,
     /// Dihapus untuk semua orang; `text` dikosongkan.
     pub deleted: bool,
+    /// Lampiran (foto, stiker, video, dokumen, dll). `text` berisi keterangannya.
+    pub media: Option<Box<InfoMedia>>,
+}
+
+/// Jenis lampiran pesan. Kodenya disimpan di database; jangan diubah urutannya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum JenisMedia {
+    #[default]
+    Gambar = 1,
+    Video = 2,
+    Audio = 3,
+    PesanSuara = 4,
+    Dokumen = 5,
+    Stiker = 6,
+    Lokasi = 7,
+    Kontak = 8,
+    Polling = 9,
+    Gif = 10,
+}
+
+impl JenisMedia {
+    pub fn code(self) -> i64 {
+        self as i64
+    }
+
+    pub fn from_code(code: i64) -> Option<Self> {
+        Some(match code {
+            1 => Self::Gambar,
+            2 => Self::Video,
+            3 => Self::Audio,
+            4 => Self::PesanSuara,
+            5 => Self::Dokumen,
+            6 => Self::Stiker,
+            7 => Self::Lokasi,
+            8 => Self::Kontak,
+            9 => Self::Polling,
+            10 => Self::Gif,
+            _ => return None,
+        })
+    }
+
+    /// Label singkat seperti di WhatsApp.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gambar => "Foto",
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::PesanSuara => "Pesan suara",
+            Self::Dokumen => "Dokumen",
+            Self::Stiker => "Stiker",
+            Self::Lokasi => "Lokasi",
+            Self::Kontak => "Kontak",
+            Self::Polling => "Polling",
+            Self::Gif => "GIF",
+        }
+    }
+
+    /// Ikon emoji untuk pratinjau di daftar chat.
+    pub fn ikon(self) -> &'static str {
+        match self {
+            Self::Gambar => "📷",
+            Self::Video => "🎥",
+            Self::Audio => "🎵",
+            Self::PesanSuara => "🎤",
+            Self::Dokumen => "📄",
+            Self::Stiker => "🏷️",
+            Self::Lokasi => "📍",
+            Self::Kontak => "👤",
+            Self::Polling => "📊",
+            Self::Gif => "🎞️",
+        }
+    }
+
+    /// Lampiran yang berupa berkas terenkripsi di server WhatsApp dan bisa
+    /// diunduh (lokasi, kontak, dan polling tidak).
+    pub fn bisa_diunduh(self) -> bool {
+        !matches!(self, Self::Lokasi | Self::Kontak | Self::Polling)
+    }
+
+    /// Diunduh otomatis saat terlihat, seperti pengaturan bawaan WhatsApp
+    /// untuk foto dan stiker.
+    pub fn unduh_otomatis(self) -> bool {
+        matches!(self, Self::Gambar | Self::Stiker)
+    }
+}
+
+/// Keterangan lampiran yang disimpan bersama pesan.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InfoMedia {
+    pub jenis: JenisMedia,
+    /// Gambar kecil (JPEG/PNG) yang ikut dalam pesan, bila ada.
+    pub thumb: Option<Vec<u8>>,
+    pub lebar: u32,
+    pub tinggi: u32,
+    /// Durasi video/audio dalam detik.
+    pub detik: u32,
+    /// Nama berkas (dokumen), nama tempat (lokasi), nama kontak, atau
+    /// pertanyaan polling.
+    pub nama: Option<String>,
+    /// Ukuran berkas dalam byte.
+    pub ukuran: u64,
+    /// Rincian tambahan: alamat dan koordinat lokasi ("lat,lon\nalamat"),
+    /// pilihan polling (satu per baris), atau jenis MIME.
+    pub detail: Option<String>,
+    /// Stiker/GIF bergerak.
+    pub animasi: bool,
+}
+
+impl InfoMedia {
+    /// Teks ringkas untuk daftar chat, mis. "📷 Foto" atau "📄 laporan.pdf".
+    pub fn ringkasan(&self, keterangan: &str) -> String {
+        let keterangan = keterangan.trim();
+        let isi = match self.jenis {
+            JenisMedia::Dokumen | JenisMedia::Kontak | JenisMedia::Lokasi | JenisMedia::Polling
+                if keterangan.is_empty() =>
+            {
+                self.nama
+                    .clone()
+                    .unwrap_or_else(|| self.jenis.label().to_owned())
+            }
+            JenisMedia::PesanSuara | JenisMedia::Audio if self.detik > 0 => {
+                format!("{} ({})", self.jenis.label(), durasi(self.detik))
+            }
+            _ if keterangan.is_empty() => self.jenis.label().to_owned(),
+            _ => keterangan.to_owned(),
+        };
+        format!("{} {}", self.jenis.ikon(), isi)
+    }
+}
+
+/// Durasi "m:ss" atau "j:mm:ss".
+pub fn durasi(detik: u32) -> String {
+    let (j, m, d) = (detik / 3600, (detik / 60) % 60, detik % 60);
+    if j > 0 {
+        format!("{j}:{m:02}:{d:02}")
+    } else {
+        format!("{m}:{d:02}")
+    }
+}
+
+/// Ukuran berkas yang mudah dibaca: "820 B", "1,4 MB".
+pub fn ukuran_berkas(byte: u64) -> String {
+    const SATUAN: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut nilai = byte as f64;
+    let mut i = 0;
+    while nilai >= 1024.0 && i + 1 < SATUAN.len() {
+        nilai /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{byte} B")
+    } else {
+        format!("{:.1} {}", nilai, SATUAN[i]).replace('.', ",")
+    }
 }
 
 /// Teks pengganti untuk pesan yang dihapus.
@@ -131,7 +285,10 @@ impl ChatMessage {
             }
             .to_owned();
         }
-        preview_text(&self.text, false)
+        match &self.media {
+            Some(media) => preview_text(&media.ringkasan(&self.text), false),
+            None => preview_text(&self.text, false),
+        }
     }
 }
 

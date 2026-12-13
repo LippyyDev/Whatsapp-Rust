@@ -12,6 +12,13 @@ pub enum Command {
     },
     /// Minta foto profil untuk (JID, apakah grup). Diantrekan dan dibatasi lajunya.
     Avatars(Vec<(String, bool)>),
+    /// Unduh lampiran sebuah pesan. `buka`: setelah siap, buka dengan
+    /// aplikasi bawaan Windows (video, dokumen, pesan suara).
+    UnduhMedia {
+        chat_id: ChatId,
+        msg_id: String,
+        buka: bool,
+    },
     /// Cabut perangkat dari akun, hapus sesi dan riwayat lokal, mulai dari awal.
     Logout,
     /// Mulai ulang sesi tanpa menghapus apa pun (mis. setelah QR kedaluwarsa).
@@ -23,6 +30,12 @@ pub enum Command {
 /// Kabar dari backend ke UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
+    /// Hasil mengunduh lampiran sebuah pesan.
+    Media {
+        chat_id: ChatId,
+        msg_id: String,
+        hasil: crate::media::HasilMedia,
+    },
     /// Nomor telepon untuk sebuah LID baru diketahui.
     Alias {
         lid: String,

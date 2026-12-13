@@ -5,7 +5,10 @@ use whatsapp_rust::prelude::*;
 
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 
-use crate::model::{ChatId, ChatKind, ChatMessage, MessageStatus, NameSource, Quote, SENDER_SAYA};
+use crate::model::{
+    ChatId, ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameSource, Quote,
+    SENDER_SAYA,
+};
 use crate::store::NewMessage;
 
 /// Sebuah nama yang ditemukan, siap ditawarkan ke buku nama.
@@ -40,57 +43,255 @@ pub fn normalize_jid(raw: &str) -> String {
         .unwrap_or_else(|_| raw.to_owned())
 }
 
-/// Label untuk pesan non-teks yang kita tampilkan sebagai penanda saja.
-fn media_label(base: &wa::Message) -> Option<&'static str> {
-    if base.image_message.as_option().is_some() {
-        Some("Gambar")
-    } else if base.video_message.as_option().is_some() || base.ptv_message.as_option().is_some() {
-        Some("Video")
-    } else if let Some(audio) = base.audio_message.as_option() {
-        if audio.ptt.unwrap_or(false) {
-            Some("Pesan suara")
-        } else {
-            Some("Audio")
-        }
-    } else if base.document_message.as_option().is_some()
-        || base.document_with_caption_message.as_option().is_some()
-    {
-        Some("Dokumen")
-    } else if base.sticker_message.as_option().is_some()
-        || base.lottie_sticker_message.as_option().is_some()
-    {
-        Some("Stiker")
-    } else if base.location_message.as_option().is_some()
-        || base.live_location_message.as_option().is_some()
-    {
-        Some("Lokasi")
-    } else if base.contact_message.as_option().is_some()
-        || base.contacts_array_message.as_option().is_some()
-    {
-        Some("Kontak")
-    } else if base.poll_creation_message.as_option().is_some()
-        || base.poll_creation_message_v2.as_option().is_some()
-        || base.poll_creation_message_v3.as_option().is_some()
-    {
-        Some("Polling")
-    } else {
-        None
-    }
+/// Isi pesan yang kita tampilkan: teks (atau keterangan lampiran), info
+/// lampiran, dan pesan lampiran asli (protobuf, tanpa gambar kecil) untuk
+/// mengunduh berkasnya nanti.
+#[derive(Debug, Clone, Default)]
+pub struct IsiPesan {
+    pub teks: String,
+    pub media: Option<InfoMedia>,
+    pub proto: Option<Vec<u8>>,
 }
 
-/// Isi yang ditampilkan untuk sebuah pesan: teksnya, atau penanda singkat
-/// untuk media (mis. `[Gambar] keterangan`). `None` untuk jenis yang memang
-/// tidak ditampilkan (reaksi, hapus/edit pesan, kunci enkripsi, dll).
-pub fn body_of(message: &wa::Message) -> Option<String> {
+fn teks_opsi(s: &Option<String>) -> Option<String> {
+    s.as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// Membaca isi pesan. `None` untuk jenis yang memang tidak ditampilkan
+/// (reaksi, hapus/edit pesan, kunci enkripsi, dll).
+pub fn isi_pesan(message: &wa::Message) -> Option<IsiPesan> {
+    use whatsapp_rust::waproto::protobuf::Message as _;
+
     if let Some(text) = message.text_content() {
-        return Some(text.to_owned());
+        return Some(IsiPesan {
+            teks: text.to_owned(),
+            ..Default::default()
+        });
     }
     let base = message.get_base_message();
-    let label = media_label(base)?;
-    match base.get_caption().map(str::trim).filter(|c| !c.is_empty()) {
-        Some(caption) => Some(format!("[{label}] {caption}")),
-        None => Some(format!("[{label}]")),
+    // Salinan pesan lampiran saja, tanpa gambar kecil (sudah disimpan terpisah).
+    let simpan = |isi: wa::Message| Some(isi.encode_to_vec());
+    let caption = base.get_caption().map(str::trim).unwrap_or("").to_owned();
+
+    if let Some(img) = base.image_message.as_option() {
+        let mut salin = img.clone();
+        salin.jpeg_thumbnail = None;
+        let mut m = wa::Message::default();
+        m.image_message = salin.into();
+        return Some(IsiPesan {
+            teks: caption,
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Gambar,
+                thumb: img.jpeg_thumbnail.clone(),
+                lebar: img.width.unwrap_or(0),
+                tinggi: img.height.unwrap_or(0),
+                ukuran: img.file_length.unwrap_or(0),
+                ..Default::default()
+            }),
+            proto: simpan(m),
+        });
     }
+    if let Some(vid) = base
+        .video_message
+        .as_option()
+        .or(base.ptv_message.as_option())
+    {
+        let mut salin = vid.clone();
+        salin.jpeg_thumbnail = None;
+        let mut m = wa::Message::default();
+        m.video_message = salin.into();
+        let gif = vid.gif_playback.unwrap_or(false);
+        return Some(IsiPesan {
+            teks: caption,
+            media: Some(InfoMedia {
+                jenis: if gif {
+                    JenisMedia::Gif
+                } else {
+                    JenisMedia::Video
+                },
+                thumb: vid.jpeg_thumbnail.clone(),
+                lebar: vid.width.unwrap_or(0),
+                tinggi: vid.height.unwrap_or(0),
+                detik: vid.seconds.unwrap_or(0),
+                ukuran: vid.file_length.unwrap_or(0),
+                animasi: gif,
+                ..Default::default()
+            }),
+            proto: simpan(m),
+        });
+    }
+    if let Some(audio) = base.audio_message.as_option() {
+        let mut m = wa::Message::default();
+        m.audio_message = audio.clone().into();
+        let ptt = audio.ptt.unwrap_or(false);
+        return Some(IsiPesan {
+            teks: String::new(),
+            media: Some(InfoMedia {
+                jenis: if ptt {
+                    JenisMedia::PesanSuara
+                } else {
+                    JenisMedia::Audio
+                },
+                detik: audio.seconds.unwrap_or(0),
+                ukuran: audio.file_length.unwrap_or(0),
+                detail: teks_opsi(&audio.mimetype),
+                ..Default::default()
+            }),
+            proto: simpan(m),
+        });
+    }
+    let dokumen = base.document_message.as_option().or_else(|| {
+        base.document_with_caption_message
+            .as_option()
+            .and_then(|f| f.message.as_option())
+            .and_then(|m| m.document_message.as_option())
+    });
+    if let Some(doc) = dokumen {
+        let mut salin = doc.clone();
+        salin.jpeg_thumbnail = None;
+        let mut m = wa::Message::default();
+        m.document_message = salin.into();
+        let nama = teks_opsi(&doc.file_name).or_else(|| teks_opsi(&doc.title));
+        return Some(IsiPesan {
+            teks: teks_opsi(&doc.caption).unwrap_or(caption),
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Dokumen,
+                thumb: doc.jpeg_thumbnail.clone(),
+                lebar: doc.thumbnail_width.unwrap_or(0),
+                tinggi: doc.thumbnail_height.unwrap_or(0),
+                ukuran: doc.file_length.unwrap_or(0),
+                nama,
+                detail: teks_opsi(&doc.mimetype),
+                // Jumlah halaman disimpan di `detik` (tidak dipakai dokumen).
+                detik: doc.page_count.unwrap_or(0),
+                ..Default::default()
+            }),
+            proto: simpan(m),
+        });
+    }
+    if let Some(st) = base.sticker_message.as_option() {
+        let mut salin = st.clone();
+        salin.png_thumbnail = None;
+        let mut m = wa::Message::default();
+        m.sticker_message = salin.into();
+        return Some(IsiPesan {
+            teks: String::new(),
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Stiker,
+                thumb: st.png_thumbnail.clone(),
+                lebar: st.width.unwrap_or(0),
+                tinggi: st.height.unwrap_or(0),
+                ukuran: st.file_length.unwrap_or(0),
+                animasi: st.is_animated.unwrap_or(false),
+                ..Default::default()
+            }),
+            proto: simpan(m),
+        });
+    }
+    if base.lottie_sticker_message.as_option().is_some() {
+        // Stiker Lottie (animasi vektor) belum bisa digambar; tampil sebagai penanda.
+        return Some(IsiPesan {
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Stiker,
+                animasi: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+    if let Some(loc) = base.location_message.as_option() {
+        let koordinat = match (loc.degrees_latitude, loc.degrees_longitude) {
+            (Some(lat), Some(lon)) => format!("{lat:.6},{lon:.6}"),
+            _ => String::new(),
+        };
+        let alamat = teks_opsi(&loc.address).unwrap_or_default();
+        return Some(IsiPesan {
+            teks: String::new(),
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Lokasi,
+                thumb: loc.jpeg_thumbnail.clone(),
+                nama: teks_opsi(&loc.name),
+                detail: Some(format!("{koordinat}\n{alamat}")),
+                ..Default::default()
+            }),
+            proto: None,
+        });
+    }
+    if let Some(loc) = base.live_location_message.as_option() {
+        let koordinat = match (loc.degrees_latitude, loc.degrees_longitude) {
+            (Some(lat), Some(lon)) => format!("{lat:.6},{lon:.6}"),
+            _ => String::new(),
+        };
+        return Some(IsiPesan {
+            teks: teks_opsi(&loc.caption).unwrap_or_default(),
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Lokasi,
+                thumb: loc.jpeg_thumbnail.clone(),
+                nama: Some("Lokasi terkini".to_owned()),
+                detail: Some(format!("{koordinat}\n")),
+                ..Default::default()
+            }),
+            proto: None,
+        });
+    }
+    if let Some(c) = base.contact_message.as_option() {
+        return Some(IsiPesan {
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Kontak,
+                nama: teks_opsi(&c.display_name),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+    if let Some(c) = base.contacts_array_message.as_option() {
+        let jumlah = c.contacts.len();
+        return Some(IsiPesan {
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Kontak,
+                nama: Some(
+                    teks_opsi(&c.display_name).unwrap_or_else(|| format!("{jumlah} kontak")),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+    let polling = base
+        .poll_creation_message
+        .as_option()
+        .or(base.poll_creation_message_v2.as_option())
+        .or(base.poll_creation_message_v3.as_option());
+    if let Some(poll) = polling {
+        let pilihan: Vec<String> = poll
+            .options
+            .iter()
+            .filter_map(|o| teks_opsi(&o.option_name))
+            .collect();
+        return Some(IsiPesan {
+            media: Some(InfoMedia {
+                jenis: JenisMedia::Polling,
+                nama: teks_opsi(&poll.name),
+                detail: Some(pilihan.join("\n")),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+    None
+}
+
+/// Teks satu baris untuk sebuah pesan (dipakai di kutipan dan suntingan):
+/// teksnya, atau ringkasan lampiran seperti "📷 Foto liburan".
+pub fn body_of(message: &wa::Message) -> Option<String> {
+    let isi = isi_pesan(message)?;
+    Some(match &isi.media {
+        Some(media) => media.ringkasan(&isi.teks),
+        None => isi.teks,
+    })
 }
 
 /// Chat tempat sebuah pesan masuk. Untuk chat pribadi yang beralamat LID,
@@ -276,7 +477,7 @@ pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
         recipient_alt: src.recipient_alt.as_ref(),
     });
     let kind = ChatKind::from_jid(&chat_id)?;
-    let text = body_of(&m.message)?;
+    let isi = isi_pesan(&m.message)?;
     let from_me = src.is_from_me;
 
     let sender = if from_me {
@@ -319,7 +520,8 @@ pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
                 sender,
                 sender_name,
                 from_me,
-                text,
+                text: isi.teks,
+                media: isi.media.map(Box::new),
                 timestamp: info.timestamp.as_secs(),
                 status: if from_me {
                     MessageStatus::Terkirim
@@ -332,6 +534,7 @@ pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
             },
             kind,
             read: from_me,
+            media_proto: isi.proto,
         },
         name,
         alias,
@@ -387,7 +590,7 @@ pub fn import_history(sync: &wa::HistorySync, own: &[String]) -> HistoryImport {
             let Some(id) = key.id.clone().filter(|id| !id.is_empty()) else {
                 continue;
             };
-            let Some(text) = web.message.as_option().and_then(body_of) else {
+            let Some(isi) = web.message.as_option().and_then(isi_pesan) else {
                 continue;
             };
             let from_me = key.from_me.unwrap_or(false);
@@ -425,7 +628,8 @@ pub fn import_history(sync: &wa::HistorySync, own: &[String]) -> HistoryImport {
                     sender,
                     sender_name,
                     from_me,
-                    text,
+                    text: isi.teks,
+                    media: isi.media.map(Box::new),
                     timestamp,
                     status: if from_me {
                         status_riwayat(web.status)
@@ -438,6 +642,7 @@ pub fn import_history(sync: &wa::HistorySync, own: &[String]) -> HistoryImport {
                 },
                 kind,
                 read: true,
+                media_proto: isi.proto,
             });
         }
     }
@@ -517,17 +722,17 @@ mod tests {
     fn pesan_non_teks_menjadi_penanda_dan_yang_tak_dikenal_diabaikan() {
         let mut gambar = wa::Message::default();
         gambar.image_message = MessageField::some(wa::message::ImageMessage::default());
-        assert_eq!(body_of(&gambar).as_deref(), Some("[Gambar]"));
+        assert_eq!(body_of(&gambar).as_deref(), Some("📷 Foto"));
 
         let mut suara = wa::Message::default();
         let mut a = wa::message::AudioMessage::default();
         a.ptt = Some(true);
         suara.audio_message = MessageField::some(a);
-        assert_eq!(body_of(&suara).as_deref(), Some("[Pesan suara]"));
+        assert_eq!(body_of(&suara).as_deref(), Some("🎤 Pesan suara"));
 
         let mut stiker = wa::Message::default();
         stiker.sticker_message = MessageField::some(wa::message::StickerMessage::default());
-        assert_eq!(body_of(&stiker).as_deref(), Some("[Stiker]"));
+        assert_eq!(body_of(&stiker).as_deref(), Some("🏷️ Stiker"));
 
         // Pesan kosong/protokol (reaksi, hapus, kunci) tidak ditampilkan.
         assert_eq!(body_of(&wa::Message::default()), None);
@@ -537,12 +742,78 @@ mod tests {
     }
 
     #[test]
+    fn lampiran_dibaca_lengkap_dan_proto_tanpa_gambar_kecil() {
+        use whatsapp_rust::waproto::protobuf::Message as _;
+        let mut gambar = wa::Message::default();
+        let mut img = wa::message::ImageMessage::default();
+        img.caption = Some("pantai".into());
+        img.width = Some(1600);
+        img.height = Some(1200);
+        img.file_length = Some(345_678);
+        img.jpeg_thumbnail = Some(vec![1, 2, 3]);
+        img.direct_path = Some("/v/t62/abc".into());
+        gambar.image_message = MessageField::some(img);
+        let isi = isi_pesan(&gambar).unwrap();
+        assert_eq!(isi.teks, "pantai");
+        let media = isi.media.unwrap();
+        assert_eq!(media.jenis, JenisMedia::Gambar);
+        assert_eq!(
+            (media.lebar, media.tinggi, media.ukuran),
+            (1600, 1200, 345_678)
+        );
+        assert_eq!(media.thumb.as_deref(), Some(&[1u8, 2, 3][..]));
+        // Proto bisa dibaca kembali untuk mengunduh, tanpa gambar kecilnya.
+        let kembali = wa::Message::decode_from_slice(&isi.proto.unwrap()).unwrap();
+        let img = kembali.image_message.as_option().unwrap();
+        assert_eq!(img.direct_path.as_deref(), Some("/v/t62/abc"));
+        assert!(img.jpeg_thumbnail.is_none());
+
+        let mut stiker = wa::Message::default();
+        let mut st = wa::message::StickerMessage::default();
+        st.is_animated = Some(true);
+        st.png_thumbnail = Some(vec![9]);
+        stiker.sticker_message = MessageField::some(st);
+        let isi = isi_pesan(&stiker).unwrap();
+        let media = isi.media.unwrap();
+        assert_eq!(media.jenis, JenisMedia::Stiker);
+        assert!(media.animasi);
+        assert!(isi.proto.is_some());
+
+        let mut dok = wa::Message::default();
+        let mut d = wa::message::DocumentMessage::default();
+        d.file_name = Some("laporan.pdf".into());
+        d.page_count = Some(12);
+        dok.document_message = MessageField::some(d);
+        let isi = isi_pesan(&dok).unwrap();
+        assert_eq!(
+            isi.media.as_ref().unwrap().nama.as_deref(),
+            Some("laporan.pdf")
+        );
+        assert_eq!(body_of(&dok).as_deref(), Some("📄 laporan.pdf"));
+
+        let mut poll = wa::Message::default();
+        let mut p = wa::message::PollCreationMessage::default();
+        p.name = Some("Makan di mana?".into());
+        for o in ["Bakso", "Soto"] {
+            let mut opsi = wa::message::poll_creation_message::Option::default();
+            opsi.option_name = Some(o.into());
+            p.options.push(opsi);
+        }
+        poll.poll_creation_message = MessageField::some(p);
+        let isi = isi_pesan(&poll).unwrap();
+        let media = isi.media.unwrap();
+        assert_eq!(media.jenis, JenisMedia::Polling);
+        assert_eq!(media.detail.as_deref(), Some("Bakso\nSoto"));
+        assert!(isi.proto.is_none());
+    }
+
+    #[test]
     fn gambar_dengan_keterangan_menampilkan_keterangan() {
         let mut gambar = wa::Message::default();
         let mut img = wa::message::ImageMessage::default();
         img.caption = Some("  liburan  ".into());
         gambar.image_message = MessageField::some(img);
-        assert_eq!(body_of(&gambar).as_deref(), Some("[Gambar] liburan"));
+        assert_eq!(body_of(&gambar).as_deref(), Some("📷 liburan"));
     }
 
     #[test]
@@ -818,7 +1089,7 @@ mod tests {
         let mut msg = wa::Message::default();
         msg.extended_text_message = MessageField::some(ext);
         let (q, _) = kutipan_dan_diteruskan(&msg, &[]);
-        assert_eq!(q.unwrap().text, "[Gambar]");
+        assert_eq!(q.unwrap().text, "📷 Foto");
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::diag;
 use crate::events::{BackendEvent, Command};
 use crate::format;
 use crate::icons;
+use crate::media::{HasilMedia, KunciMedia, MediaSlot, MediaView};
 use crate::model::{ChatKind, ChatSummary};
 use crate::qr::{QrModules, ZONA_TENANG};
 use crate::state::{AppState, ChatFilter, Effect, Phase};
@@ -56,6 +57,10 @@ pub struct ObrolanApp {
     tema_bilah_judul: Option<bool>,
     /// Foto profil per JID (menunggu, kosong, atau tekstur siap pakai).
     avatars: HashMap<String, AvatarSlot>,
+    /// Lampiran pesan di chat yang terbuka (unduhan dan teksturnya).
+    media: HashMap<KunciMedia, MediaSlot>,
+    /// Gambar kecil lampiran yang sudah didekode.
+    thumbs: RefCell<HashMap<KunciMedia, Option<egui::TextureHandle>>>,
 }
 
 impl ObrolanApp {
@@ -79,6 +84,8 @@ impl ObrolanApp {
             data_dir: None,
             tema_bilah_judul: None,
             avatars: HashMap::new(),
+            media: HashMap::new(),
+            thumbs: RefCell::new(HashMap::new()),
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -180,6 +187,38 @@ impl ObrolanApp {
         }
     }
 
+    /// Menyimpan hasil unduhan lampiran (untuk chat yang masih terbuka).
+    pub fn terima_media(
+        &mut self,
+        ctx: &egui::Context,
+        chat_id: String,
+        msg_id: String,
+        hasil: HasilMedia,
+    ) {
+        if self.state.open.as_ref().is_none_or(|o| o.id != chat_id) {
+            return;
+        }
+        let slot = match hasil {
+            HasilMedia::Gambar {
+                lebar,
+                tinggi,
+                rgba,
+                berkas,
+            } => {
+                let gambar = egui::ColorImage::from_rgba_unmultiplied([lebar, tinggi], &rgba);
+                let tekstur = ctx.load_texture(
+                    format!("media-{chat_id}-{msg_id}"),
+                    gambar,
+                    egui::TextureOptions::LINEAR,
+                );
+                MediaSlot::Gambar { tekstur, berkas }
+            }
+            HasilMedia::Berkas(berkas) => MediaSlot::Berkas(berkas),
+            HasilMedia::Gagal(e) => MediaSlot::Gagal(e),
+        };
+        self.media.insert((chat_id, msg_id), slot);
+    }
+
     /// Mengambil semua kabar yang menunggu dari backend.
     pub fn pump(&mut self, ctx: &egui::Context) {
         loop {
@@ -192,6 +231,11 @@ impl ObrolanApp {
                 Ok(BackendEvent::AvatarKosong { jid }) => {
                     self.avatars.insert(jid, AvatarSlot::Kosong);
                 }
+                Ok(BackendEvent::Media {
+                    chat_id,
+                    msg_id,
+                    hasil,
+                }) => self.terima_media(ctx, chat_id, msg_id, hasil),
                 Ok(event) => {
                     let pesan_keluar = matches!(
                         &event,
@@ -231,6 +275,9 @@ impl ObrolanApp {
                 return;
             }
         };
+        // Tekstur lampiran chat lain dilepas supaya memori tidak menumpuk.
+        self.media.retain(|(c, _), _| *c == chat.id);
+        self.thumbs.get_mut().retain(|(c, _), _| *c == chat.id);
         let efek = self.state.open_chat(chat.id.clone(), chat.kind, messages);
         self.run_effects(vec![efek]);
         self.jump_to_bottom = true;
@@ -272,10 +319,19 @@ impl ObrolanApp {
         // belum ada dikumpulkan lalu dikirim ke backend sesudahnya.
         let avatars = std::mem::take(&mut self.avatars);
         let minta = RefCell::new(Vec::new());
+        let media = std::mem::take(&mut self.media);
+        let thumbs = std::mem::take(&mut self.thumbs);
+        let minta_media = RefCell::new(Vec::new());
         {
+            let media_view = MediaView {
+                slots: &media,
+                thumbs: &thumbs,
+                minta: &minta_media,
+            };
             let view = AvatarView {
                 slots: &avatars,
                 minta: &minta,
+                media: Some(&media_view),
             };
             if self.state.paired {
                 self.main_screen(ui, &pal, &view);
@@ -284,6 +340,28 @@ impl ObrolanApp {
             }
         }
         self.avatars = avatars;
+        self.media = media;
+        self.thumbs = thumbs;
+        for (chat_id, msg_id, buka) in minta_media.into_inner() {
+            let kunci = (chat_id.clone(), msg_id.clone());
+            match self.media.get(&kunci) {
+                // Sudah ada di disk: langsung dibuka dengan aplikasi bawaan.
+                Some(MediaSlot::Gambar { berkas, .. } | MediaSlot::Berkas(berkas)) => {
+                    if buka {
+                        buka_folder(berkas);
+                    }
+                    continue;
+                }
+                Some(MediaSlot::Menunggu) if !buka => continue,
+                _ => {}
+            }
+            self.media.insert(kunci, MediaSlot::Menunggu);
+            self.command(Command::UnduhMedia {
+                chat_id,
+                msg_id,
+                buka,
+            });
+        }
         let minta = minta.into_inner();
         if !minta.is_empty() {
             for (jid, _) in &minta {
@@ -1460,6 +1538,7 @@ mod tests {
                         message: m,
                         kind: ChatKind::from_jid(chat).unwrap(),
                         read: saya,
+                        media_proto: None,
                     })
                     .unwrap();
             }
@@ -1591,6 +1670,7 @@ mod tests {
                             message: m,
                             kind: ChatKind::Direct,
                             read: true,
+                            media_proto: None,
                         })
                         .unwrap();
                 };
@@ -1763,6 +1843,7 @@ mod tests {
                         ),
                         kind: ChatKind::Direct,
                         read: true,
+                        media_proto: None,
                     })
                     .unwrap();
             }
@@ -1784,6 +1865,7 @@ mod tests {
                     message: pesan("62811@s.whatsapp.net", "a", 10, "halo", false),
                     kind: ChatKind::Direct,
                     read: false,
+                    media_proto: None,
                 })
                 .unwrap();
         }

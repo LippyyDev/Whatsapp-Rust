@@ -129,6 +129,13 @@ struct Shared {
     alias_terakhir: AtomicI64,
     /// Ada permintaan pencarian baru selagi satu pencarian berjalan.
     alias_ulang: AtomicBool,
+    /// `true` selama tersambung ke server. Pekerja yang butuh server (foto
+    /// profil, media) menunggu nilai ini daripada gagal saat masih offline.
+    online: tokio::sync::watch::Sender<bool>,
+    /// Lampiran yang sedang diunduh (chat, pesan), agar tidak diunduh dua kali.
+    media_jalan: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// Membatasi unduhan lampiran yang berjalan bersamaan.
+    media_izin: tokio::sync::Semaphore,
 }
 
 impl Shared {
@@ -421,12 +428,14 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             log::info!("tersambung ke WhatsApp");
             crate::diag::hapus_galat();
             shared.refresh_own(&client);
+            shared.online.send_replace(true);
             emit.emit(BackendEvent::Connected);
             lengkapi_alias(shared.clone(), client.clone(), true);
             refresh_groups(shared.clone(), client);
         }
         Event::Disconnected(d) => {
             log::info!("koneksi terputus: {:?}", d.reason);
+            shared.online.send_replace(false);
             emit.emit(BackendEvent::Disconnected);
         }
         Event::LoggedOut(info) => {
@@ -635,7 +644,7 @@ async fn after_fatal(
             Command::SendText { .. } => emit.emit(BackendEvent::Notice(
                 "Belum tersambung, pesan tidak dikirim.".into(),
             )),
-            Command::Avatars(_) => {}
+            Command::Avatars(_) | Command::UnduhMedia { .. } => {}
         }
     }
     SessionEnd::Quit
@@ -669,7 +678,12 @@ async fn build_bot(dirs: &DataDirs, shared: &Arc<Shared>) -> Result<Bot, String>
 struct PermintaanAvatar {
     jid: String,
     grup: bool,
+    /// Berapa kali permintaan ini sudah gagal.
+    gagal: u8,
 }
+
+/// Batas percobaan ulang satu foto yang gagal (selain karena offline).
+const MAKS_GAGAL_FOTO: u8 = 3;
 
 /// Jeda antar permintaan foto ke server, supaya tidak tampak seperti pemindaian.
 const JEDA_ANTAR_FOTO: Duration = Duration::from_millis(250);
@@ -726,18 +740,22 @@ async fn ambil_foto_dari_server(
     }
 }
 
-/// Pekerja antrean foto profil. Tiap JID dicoba sekali per sesi (kecuali gagal
-/// sementara), cache disk dicek lebih dulu, dan laju ke server dibatasi.
+/// Pekerja antrean foto profil. Tiap JID diambil sekali per sesi. Pekerja
+/// menunggu sampai tersambung sebelum bertanya ke server (dulu permintaan
+/// yang datang saat aplikasi baru dibuka langsung gagal dan tidak pernah
+/// diminta lagi, sehingga foto tidak pernah muncul). Yang gagal dicoba ulang
+/// beberapa kali dengan jeda.
 async fn pekerja_avatar(
     client: Arc<Client>,
     emit: Emitter,
     cache: CacheFoto,
+    mut online: tokio::sync::watch::Receiver<bool>,
+    ulang: UnboundedSender<PermintaanAvatar>,
     mut antrean: UnboundedReceiver<PermintaanAvatar>,
 ) {
     let mut sudah: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut tunda_sampai: Option<tokio::time::Instant> = None;
     while let Some(permintaan) = antrean.recv().await {
-        if !sudah.insert(permintaan.jid.clone()) {
+        if permintaan.gagal == 0 && !sudah.insert(permintaan.jid.clone()) {
             continue;
         }
         let jid = permintaan.jid.clone();
@@ -757,8 +775,11 @@ async fn pekerja_avatar(
             }
             IsiCache::Belum => {}
         }
-        if let Some(t) = tunda_sampai.take() {
-            tokio::time::sleep_until(t).await;
+        // Tunggu tersambung; selama offline permintaan tetap di antrean.
+        while !*online.borrow_and_update() {
+            if online.changed().await.is_err() {
+                return;
+            }
         }
         match ambil_foto_dari_server(&client, &permintaan).await {
             Ok(Some(bytes)) => {
@@ -774,13 +795,210 @@ async fn pekerja_avatar(
                 emit.emit(BackendEvent::AvatarKosong { jid });
             }
             Err(e) => {
-                log::warn!("foto profil belum bisa diambil: {e}");
-                // Boleh dicoba lagi nanti, tetapi beri jeda agar tidak memberati server.
-                sudah.remove(&jid);
-                tunda_sampai = Some(tokio::time::Instant::now() + JEDA_SETELAH_GALAT_FOTO);
+                let gagal = permintaan.gagal + 1;
+                if gagal < MAKS_GAGAL_FOTO {
+                    log::info!("foto profil {jid} belum bisa diambil ({e}); dicoba lagi nanti");
+                    let tx = ulang.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(JEDA_SETELAH_GALAT_FOTO * u32::from(gagal)).await;
+                        let _ = tx.send(PermintaanAvatar {
+                            gagal,
+                            ..permintaan
+                        });
+                    });
+                } else {
+                    log::warn!("foto profil {jid} gagal diambil: {e}");
+                    // Tampilkan avatar bawaan; dicoba lagi pada sesi berikutnya.
+                    emit.emit(BackendEvent::AvatarKosong { jid });
+                }
+                // Galat sering berarti dibatasi server: beri jeda lebih panjang.
+                tokio::time::sleep(JEDA_ANTAR_FOTO * 8).await;
             }
         }
         tokio::time::sleep(JEDA_ANTAR_FOTO).await;
+    }
+}
+
+/// Jumlah lampiran yang boleh diunduh bersamaan.
+const UNDUHAN_SEREMPAK: usize = 3;
+
+/// Mengunduh lampiran sebuah pesan (atau memakai salinan yang sudah ada di
+/// disk) lalu mengabari UI. Foto dan stiker juga didekode di sini supaya UI
+/// tidak tersendat.
+async fn unduh_media(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    dir: std::path::PathBuf,
+    chat_id: String,
+    msg_id: String,
+    buka: bool,
+) {
+    let kunci = (chat_id.clone(), msg_id.clone());
+    let baru = shared
+        .media_jalan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(kunci.clone());
+    if !baru {
+        return;
+    }
+    let hasil = unduh_media_inti(&client, &shared, &dir, &chat_id, &msg_id).await;
+    shared
+        .media_jalan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&kunci);
+    let hasil = hasil.unwrap_or_else(|e| {
+        log::warn!("lampiran {msg_id} gagal diunduh: {e}");
+        crate::media::HasilMedia::Gagal(e)
+    });
+    if buka
+        && let crate::media::HasilMedia::Gambar { berkas, .. }
+        | crate::media::HasilMedia::Berkas(berkas) = &hasil
+        && let Err(e) = buka_dengan_aplikasi(berkas)
+    {
+        shared.emit.emit(BackendEvent::Notice(format!(
+            "Berkas tidak bisa dibuka: {e}"
+        )));
+    }
+    shared.emit.emit(BackendEvent::Media {
+        chat_id,
+        msg_id,
+        hasil,
+    });
+}
+
+async fn unduh_media_inti(
+    client: &Arc<Client>,
+    shared: &Arc<Shared>,
+    dir: &std::path::Path,
+    chat_id: &str,
+    msg_id: &str,
+) -> Result<crate::media::HasilMedia, String> {
+    use crate::media::{self, HasilMedia};
+    use crate::model::JenisMedia;
+    use whatsapp_rust::download::Downloadable;
+    use whatsapp_rust::waproto::protobuf::Message as _;
+
+    let (c, m) = (chat_id.to_owned(), msg_id.to_owned());
+    let (jenis, proto) = db(&shared.store, move |s| s.media_proto(&c, &m))
+        .await?
+        .ok_or_else(|| {
+            "Lampiran ini tidak bisa diunduh: pesan tersimpan sebelum Obrolan mendukung lampiran."
+                .to_owned()
+        })?;
+    let pesan =
+        wa::Message::decode_from_slice(&proto).map_err(|e| format!("data lampiran rusak: {e}"))?;
+
+    let (sumber, mime, nama, ukuran): (&dyn Downloadable, Option<&str>, Option<&str>, u64) =
+        if let Some(x) = pesan.image_message.as_option() {
+            (x, x.mimetype.as_deref(), None, x.file_length.unwrap_or(0))
+        } else if let Some(x) = pesan.video_message.as_option() {
+            (x, x.mimetype.as_deref(), None, x.file_length.unwrap_or(0))
+        } else if let Some(x) = pesan.audio_message.as_option() {
+            (x, x.mimetype.as_deref(), None, x.file_length.unwrap_or(0))
+        } else if let Some(x) = pesan.document_message.as_option() {
+            (
+                x,
+                x.mimetype.as_deref(),
+                x.file_name.as_deref(),
+                x.file_length.unwrap_or(0),
+            )
+        } else if let Some(x) = pesan.sticker_message.as_option() {
+            (x, x.mimetype.as_deref(), None, x.file_length.unwrap_or(0))
+        } else {
+            return Err("jenis lampiran ini tidak bisa diunduh".to_owned());
+        };
+    if ukuran > media::MAKS_UNDUH {
+        return Err(format!(
+            "berkas terlalu besar ({}); buka di ponsel",
+            crate::model::ukuran_berkas(ukuran)
+        ));
+    }
+    let ext = media::ekstensi(jenis, mime, nama);
+    let berkas = media::lokasi_berkas(dir, chat_id, msg_id, &ext);
+
+    if !berkas.exists() {
+        // Tunggu tersambung; unduhan butuh server.
+        let mut online = shared.online.subscribe();
+        while !*online.borrow_and_update() {
+            if online.changed().await.is_err() {
+                return Err("sesi berakhir".to_owned());
+            }
+        }
+        let _izin = shared
+            .media_izin
+            .acquire()
+            .await
+            .map_err(|_| "sesi berakhir".to_owned())?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("folder lampiran: {e}"))?;
+        let sementara = berkas.with_extension(format!("{ext}.part"));
+        let tulis =
+            std::fs::File::create(&sementara).map_err(|e| format!("menulis berkas: {e}"))?;
+        let hasil = tokio::time::timeout(
+            Duration::from_secs(300),
+            client.download_to_writer(sumber, tulis, Default::default()),
+        )
+        .await;
+        match hasil {
+            Ok(Ok(f)) => {
+                drop(f);
+                std::fs::rename(&sementara, &berkas)
+                    .map_err(|e| format!("menyimpan berkas: {e}"))?;
+            }
+            Ok(Err(e)) => {
+                let _ = std::fs::remove_file(&sementara);
+                return Err(format!("unduhan gagal: {e}"));
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&sementara);
+                return Err("waktu habis mengunduh".to_owned());
+            }
+        }
+    }
+
+    match jenis {
+        JenisMedia::Gambar | JenisMedia::Stiker => {
+            let sisi = if jenis == JenisMedia::Stiker {
+                media::SISI_STIKER
+            } else {
+                media::SISI_GAMBAR
+            };
+            let path = berkas.clone();
+            tokio::task::spawn_blocking(move || {
+                let bytes = std::fs::read(&path).map_err(|e| format!("membaca berkas: {e}"))?;
+                let d = avatar::dekode_gambar(&bytes, sisi)?;
+                Ok(HasilMedia::Gambar {
+                    lebar: d.lebar,
+                    tinggi: d.tinggi,
+                    rgba: d.rgba,
+                    berkas: path,
+                })
+            })
+            .await
+            .map_err(|e| format!("tugas dekode terhenti: {e}"))?
+        }
+        _ => Ok(HasilMedia::Berkas(berkas)),
+    }
+}
+
+/// Membuka berkas dengan aplikasi bawaan sistem.
+fn buka_dengan_aplikasi(berkas: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // `explorer <berkas>` membuka dengan aplikasi yang terdaftar untuk
+        // ekstensinya, tanpa melewati cmd (aman dari karakter khusus).
+        std::process::Command::new("explorer")
+            .arg(berkas)
+            .spawn()
+            .map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(berkas)
+            .spawn()
+            .map(|_| ())
     }
 }
 
@@ -797,11 +1015,13 @@ async fn wipe_everything(dirs: &DataDirs, store: &SharedStore) -> Result<(), Str
     .map_err(|e| format!("tugas penghapusan terhenti: {e}"))?
     .map_err(|e| format!("berkas sesi masih terkunci atau tidak bisa dihapus ({e})"))?;
     db(store, |s| s.clear_all()).await?;
-    // Foto profil kontak juga data pribadi; hapus bersama riwayat (sebisanya).
-    if let Err(e) = std::fs::remove_dir_all(dirs.photo_dir())
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        log::warn!("foto profil lokal belum bisa dihapus: {e}");
+    // Foto profil dan lampiran juga data pribadi; hapus bersama riwayat (sebisanya).
+    for folder in [dirs.photo_dir(), dirs.media_dir()] {
+        if let Err(e) = std::fs::remove_dir_all(&folder)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("{} belum bisa dihapus: {e}", folder.display());
+        }
     }
     paths::clear_pending_wipe(dirs).map_err(|e| format!("tidak bisa mencabut penanda: {e}"))?;
     Ok(())
@@ -840,6 +1060,9 @@ async fn run_session(
         alias_berjalan: AtomicBool::new(false),
         alias_terakhir: AtomicI64::new(0),
         alias_ulang: AtomicBool::new(false),
+        online: tokio::sync::watch::Sender::new(false),
+        media_jalan: std::sync::Mutex::new(std::collections::HashSet::new()),
+        media_izin: tokio::sync::Semaphore::new(UNDUHAN_SEREMPAK),
     });
 
     let bot = match build_bot(dirs, &shared).await {
@@ -863,6 +1086,8 @@ async fn run_session(
         client.clone(),
         emit.clone(),
         CacheFoto::new(dirs.photo_dir()),
+        shared.online.subscribe(),
+        avatar_tx.clone(),
         avatar_rx,
     ));
     loop {
@@ -870,11 +1095,21 @@ async fn run_session(
             command = commands.recv() => match command {
                 Some(Command::Avatars(daftar)) => {
                     for (jid, grup) in daftar {
-                        let _ = avatar_tx.send(PermintaanAvatar { jid, grup });
+                        let _ = avatar_tx.send(PermintaanAvatar { jid, grup, gagal: 0 });
                     }
                 }
                 Some(Command::SendText { chat_id, text }) => {
                     queue_send(&client, &shared, &mut sends, chat_id, text).await;
+                }
+                Some(Command::UnduhMedia { chat_id, msg_id, buka }) => {
+                    sends.spawn(unduh_media(
+                        client.clone(),
+                        shared.clone(),
+                        dirs.media_dir(),
+                        chat_id,
+                        msg_id,
+                        buka,
+                    ));
                 }
                 Some(Command::Logout) => {
                     sends.abort_all();
@@ -987,6 +1222,7 @@ async fn queue_send(
         message: message.clone(),
         kind,
         read: true,
+        media_proto: None,
     };
     if let Err(e) = db(&shared.store, move |s| s.insert_message(&item).map(|_| ())).await {
         shared.emit.emit(BackendEvent::Notice(format!(
@@ -1063,6 +1299,9 @@ mod tests {
                 alias_berjalan: AtomicBool::new(false),
                 alias_terakhir: AtomicI64::new(0),
                 alias_ulang: AtomicBool::new(false),
+                online: tokio::sync::watch::Sender::new(false),
+                media_jalan: std::sync::Mutex::new(std::collections::HashSet::new()),
+                media_izin: tokio::sync::Semaphore::new(UNDUHAN_SEREMPAK),
             }),
             rx,
         )
@@ -1155,6 +1394,7 @@ mod tests {
                 },
                 kind: ChatKind::Direct,
                 read: false,
+                media_proto: None,
             })
             .unwrap();
 

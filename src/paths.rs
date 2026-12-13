@@ -55,6 +55,11 @@ impl DataDirs {
         self.root.join("foto")
     }
 
+    /// Lampiran yang sudah diunduh (foto, stiker, video, dokumen).
+    pub fn media_dir(&self) -> PathBuf {
+        self.root.join("media")
+    }
+
     /// Database riwayat pesan milik aplikasi ini.
     pub fn history_db(&self) -> PathBuf {
         self.root.join("riwayat.db")

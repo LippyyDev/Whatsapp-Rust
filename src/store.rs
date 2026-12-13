@@ -11,8 +11,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    ChatId, ChatKind, ChatMessage, ChatSummary, MessageStatus, NameBook, NameSource, Quote,
-    should_replace_name,
+    ChatId, ChatKind, ChatMessage, ChatSummary, InfoMedia, JenisMedia, MessageStatus, NameBook,
+    NameSource, Quote, should_replace_name,
 };
 
 const FLAG_DITERUSKAN: i64 = 1;
@@ -25,7 +25,7 @@ fn flags_dari(m: &ChatMessage) -> i64 {
         | (if m.deleted { FLAG_DIHAPUS } else { 0 })
 }
 
-const VERSI_SKEMA: i64 = 3;
+const VERSI_SKEMA: i64 = 4;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -79,6 +79,8 @@ pub struct NewMessage {
     pub kind: ChatKind,
     /// `true` bila pesan dianggap sudah dibaca (riwayat lama, pesan sendiri).
     pub read: bool,
+    /// Pesan lampiran asli (protobuf) untuk mengunduh berkasnya nanti.
+    pub media_proto: Option<Vec<u8>>,
 }
 
 pub struct Store {
@@ -158,6 +160,25 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if versi < 4 {
+            // v4: lampiran (foto, stiker, video, dokumen, ...). `media_proto`
+            // menyimpan pesan asli supaya berkasnya bisa diunduh nanti.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN media_kind INTEGER;
+                 ALTER TABLE messages ADD COLUMN media_thumb BLOB;
+                 ALTER TABLE messages ADD COLUMN media_w INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN media_h INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN media_secs INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN media_name TEXT;
+                 ALTER TABLE messages ADD COLUMN media_size INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN media_detail TEXT;
+                 ALTER TABLE messages ADD COLUMN media_anim INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN media_proto BLOB;
+                 PRAGMA user_version = 4;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -171,8 +192,20 @@ impl Store {
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO messages
                     (chat_id, msg_id, sender, sender_name, from_me, body, ts, status, is_read,
-                     quote_sender, quote_text, flags)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                     quote_sender, quote_text, flags,
+                     media_kind, media_thumb, media_w, media_h, media_secs, media_name,
+                     media_size, media_detail, media_anim, media_proto)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                         ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            )?;
+            // Pesan lama yang tersimpan sebagai penanda teks ("[Stiker]") dan
+            // datang lagi dengan lampirannya dilengkapi, tanpa dihitung baru.
+            let mut lengkapi = tx.prepare_cached(
+                "UPDATE messages SET body = ?4,
+                     media_kind = ?5, media_thumb = ?6, media_w = ?7, media_h = ?8,
+                     media_secs = ?9, media_name = ?10, media_size = ?11,
+                     media_detail = ?12, media_anim = ?13, media_proto = ?14
+                 WHERE chat_id = ?1 AND sender = ?2 AND msg_id = ?3 AND media_kind IS NULL",
             )?;
             let mut chat = tx.prepare_cached(
                 "INSERT INTO chats(id, kind, last_ts, preview) VALUES (?1, ?2, ?3, ?4)
@@ -184,6 +217,7 @@ impl Store {
             )?;
             for item in items {
                 let m = &item.message;
+                let md = m.media.as_deref();
                 let n = insert.execute(params![
                     m.chat_id,
                     m.id,
@@ -197,7 +231,37 @@ impl Store {
                     m.quote.as_ref().map(|q| q.sender.as_str()),
                     m.quote.as_ref().map(|q| q.text.as_str()),
                     flags_dari(m),
+                    md.map(|x| x.jenis.code()),
+                    md.and_then(|x| x.thumb.as_deref()),
+                    md.map_or(0, |x| x.lebar),
+                    md.map_or(0, |x| x.tinggi),
+                    md.map_or(0, |x| x.detik),
+                    md.and_then(|x| x.nama.as_deref()),
+                    md.map_or(0, |x| x.ukuran as i64),
+                    md.and_then(|x| x.detail.as_deref()),
+                    md.is_some_and(|x| x.animasi),
+                    item.media_proto.as_deref(),
                 ])?;
+                if n == 0
+                    && let Some(x) = md
+                {
+                    lengkapi.execute(params![
+                        m.chat_id,
+                        m.sender,
+                        m.id,
+                        m.text,
+                        x.jenis.code(),
+                        x.thumb.as_deref(),
+                        x.lebar,
+                        x.tinggi,
+                        x.detik,
+                        x.nama.as_deref(),
+                        x.ukuran as i64,
+                        x.detail.as_deref(),
+                        x.animasi,
+                        item.media_proto.as_deref(),
+                    ])?;
+                }
                 if n == 1 {
                     chat.execute(params![
                         m.chat_id,
@@ -360,7 +424,9 @@ impl Store {
     pub fn load_messages(&self, chat_id: &str, limit: usize) -> StoreResult<Vec<ChatMessage>> {
         let mut stmt = self.conn.prepare(
             "SELECT msg_id, sender, sender_name, from_me, body, ts, status,
-                    quote_sender, quote_text, flags
+                    quote_sender, quote_text, flags,
+                    media_kind, media_thumb, media_w, media_h, media_secs, media_name,
+                    media_size, media_detail, media_anim
              FROM messages WHERE chat_id = ?1
              ORDER BY ts DESC, rowid DESC LIMIT ?2",
         )?;
@@ -384,11 +450,43 @@ impl Store {
                 forwarded: r.get::<_, i64>(9)? & FLAG_DITERUSKAN != 0,
                 edited: r.get::<_, i64>(9)? & FLAG_DIEDIT != 0,
                 deleted: r.get::<_, i64>(9)? & FLAG_DIHAPUS != 0,
+                media: match r.get::<_, Option<i64>>(10)?.and_then(JenisMedia::from_code) {
+                    Some(jenis) => Some(Box::new(InfoMedia {
+                        jenis,
+                        thumb: r.get(11)?,
+                        lebar: r.get(12)?,
+                        tinggi: r.get(13)?,
+                        detik: r.get(14)?,
+                        nama: r.get(15)?,
+                        ukuran: r.get::<_, i64>(16)?.max(0) as u64,
+                        detail: r.get(17)?,
+                        animasi: r.get(18)?,
+                    })),
+                    None => None,
+                },
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
         out.reverse();
         Ok(out)
+    }
+
+    /// Pesan lampiran asli (protobuf) untuk diunduh, beserta jenisnya.
+    pub fn media_proto(
+        &self,
+        chat_id: &str,
+        msg_id: &str,
+    ) -> StoreResult<Option<(JenisMedia, Vec<u8>)>> {
+        let baris: Option<(Option<i64>, Option<Vec<u8>>)> = self
+            .conn
+            .query_row(
+                "SELECT media_kind, media_proto FROM messages
+                 WHERE chat_id = ?1 AND msg_id = ?2 AND media_proto IS NOT NULL LIMIT 1",
+                params![chat_id, msg_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(baris.and_then(|(kind, proto)| Some((JenisMedia::from_code(kind?)?, proto?))))
     }
 
     /// Menandai semua pesan masuk sebuah chat sebagai sudah dibaca.
@@ -554,6 +652,7 @@ mod tests {
             },
             kind: ChatKind::from_jid(chat).unwrap(),
             read: dari_saya,
+            media_proto: None,
         }
     }
 

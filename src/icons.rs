@@ -450,3 +450,60 @@ pub fn archive(p: &Painter, c: Pos2, s: f32, col: Color32) {
         col,
     );
 }
+
+/// Segitiga "putar" (video, pesan suara).
+pub fn play(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    fill(p, vec![q(-5.0, -8.0), q(8.0, 0.0), q(-5.0, 8.0)], col);
+}
+
+/// Panah unduh dengan garis dasar.
+pub fn unduh(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    let w = 2.0 * u;
+    line(p, vec![q(0.0, -8.0), q(0.0, 5.0)], w, col);
+    line(p, vec![q(-5.5, 0.0), q(0.0, 5.5), q(5.5, 0.0)], w, col);
+    line(p, vec![q(-7.0, 9.0), q(7.0, 9.0)], w, col);
+}
+
+/// Lembar dokumen dengan sudut terlipat.
+pub fn dokumen(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    let w = 1.6 * u;
+    line(
+        p,
+        vec![
+            q(2.0, -10.0),
+            q(-7.0, -10.0),
+            q(-7.0, 10.0),
+            q(7.0, 10.0),
+            q(7.0, -5.0),
+            q(2.0, -10.0),
+        ],
+        w,
+        col,
+    );
+    line(p, vec![q(2.0, -10.0), q(2.0, -5.0), q(7.0, -5.0)], w, col);
+    line(p, vec![q(-4.0, 1.0), q(4.0, 1.0)], w, col);
+    line(p, vec![q(-4.0, 5.0), q(4.0, 5.0)], w, col);
+}
+
+/// Penanda lokasi (pin).
+pub fn pin(p: &Painter, c: Pos2, s: f32, col: Color32, lubang: Color32) {
+    let u = s / 24.0;
+    let kepala = pos2(c.x, c.y - 3.0 * u);
+    p.circle_filled(kepala, 7.0 * u, col);
+    fill(
+        p,
+        vec![
+            pos2(c.x - 6.0 * u, c.y),
+            pos2(c.x + 6.0 * u, c.y),
+            pos2(c.x, c.y + 10.0 * u),
+        ],
+        col,
+    );
+    p.circle_filled(kepala, 2.8 * u, lubang);
+}

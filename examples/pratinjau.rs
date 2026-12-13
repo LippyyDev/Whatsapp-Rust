@@ -10,11 +10,64 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use obrolan::app::ObrolanApp;
 use obrolan::events::BackendEvent;
-use obrolan::model::{ChatKind, ChatMessage, MessageStatus, NameSource, Quote};
+use obrolan::media::HasilMedia;
+use obrolan::model::{
+    ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameSource, Quote,
+};
 use obrolan::store::{NewMessage, SharedStore, Store};
 
 const BUDI: &str = "62811000111@s.whatsapp.net";
 const GRUP: &str = "120363000000000001@g.us";
+const RINA: &str = "6281298765432@s.whatsapp.net";
+
+/// Gambar gradien buatan (PNG) sebagai pengganti foto sungguhan.
+fn gradien(l: u32, t: u32, a: [u8; 3], b: [u8; 3]) -> image::RgbaImage {
+    image::RgbaImage::from_fn(l, t, |x, y| {
+        let u = (x as f32 / l as f32 + y as f32 / t as f32) / 2.0;
+        let m = |i: usize| (f32::from(a[i]) * (1.0 - u) + f32::from(b[i]) * u) as u8;
+        image::Rgba([m(0), m(1), m(2), 255])
+    })
+}
+
+fn png(gambar: &image::RgbaImage) -> Vec<u8> {
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(gambar.clone())
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+/// Stiker buatan: wajah tersenyum kuning dengan latar transparan.
+fn stiker() -> image::RgbaImage {
+    image::RgbaImage::from_fn(256, 256, |x, y| {
+        let (dx, dy) = (x as f32 - 128.0, y as f32 - 128.0);
+        let r = (dx * dx + dy * dy).sqrt();
+        let mata = ((dx.abs() - 40.0).powi(2) + (dy + 30.0).powi(2)).sqrt() < 14.0;
+        let senyum = (r - 62.0).abs() < 7.0 && dy > 20.0;
+        if r > 110.0 {
+            image::Rgba([0, 0, 0, 0])
+        } else if r > 102.0 {
+            image::Rgba([255, 255, 255, 255])
+        } else if mata || senyum {
+            image::Rgba([70, 45, 20, 255])
+        } else {
+            image::Rgba([255, 204, 51, 255])
+        }
+    })
+}
+
+fn lampiran(
+    id: &str,
+    pengirim: &str,
+    ts: i64,
+    teks: &str,
+    saya: bool,
+    media: InfoMedia,
+) -> NewMessage {
+    let mut m = pesan(RINA, id, pengirim, None, ts, teks, saya);
+    m.message.media = Some(Box::new(media));
+    m
+}
 
 fn pesan(
     chat: &str,
@@ -43,6 +96,7 @@ fn pesan(
         },
         kind: ChatKind::from_jid(chat).unwrap(),
         read: saya,
+        media_proto: None,
     }
 }
 
@@ -200,6 +254,128 @@ fn data_contoh() -> SharedStore {
         &|m| m.deleted = true,
     ));
     store.insert_batch(&batch).unwrap();
+    let foto = InfoMedia {
+        jenis: JenisMedia::Gambar,
+        thumb: Some(png(&gradien(64, 48, [40, 120, 200], [240, 180, 90]))),
+        lebar: 1600,
+        tinggi: 1200,
+        ..Default::default()
+    };
+    let media = vec![
+        lampiran(
+            "r1",
+            RINA,
+            sekarang - 3 * h,
+            "Pemandangan dari puncak 😍",
+            false,
+            foto.clone(),
+        ),
+        lampiran(
+            "r2",
+            "me",
+            sekarang - 3 * h + 5 * m,
+            "",
+            true,
+            InfoMedia {
+                lebar: 1080,
+                tinggi: 1350,
+                ..foto.clone()
+            },
+        ),
+        lampiran(
+            "r3",
+            RINA,
+            sekarang - 2 * h,
+            "",
+            false,
+            InfoMedia {
+                jenis: JenisMedia::Stiker,
+                ..Default::default()
+            },
+        ),
+        lampiran(
+            "r4",
+            RINA,
+            sekarang - 2 * h + 3 * m,
+            "Lihat ini",
+            false,
+            InfoMedia {
+                jenis: JenisMedia::Video,
+                thumb: Some(png(&gradien(64, 36, [30, 30, 60], [120, 60, 160]))),
+                lebar: 1280,
+                tinggi: 720,
+                detik: 74,
+                ..Default::default()
+            },
+        ),
+        lampiran(
+            "r5",
+            "me",
+            sekarang - 90 * m,
+            "",
+            true,
+            InfoMedia {
+                jenis: JenisMedia::Dokumen,
+                nama: Some("Laporan Proyek Q3.pdf".into()),
+                ukuran: 1_468_006,
+                detik: 12,
+                ..Default::default()
+            },
+        ),
+        lampiran(
+            "r6",
+            RINA,
+            sekarang - 80 * m,
+            "",
+            false,
+            InfoMedia {
+                jenis: JenisMedia::PesanSuara,
+                detik: 23,
+                ukuran: 41_000,
+                ..Default::default()
+            },
+        ),
+        lampiran(
+            "r7",
+            RINA,
+            sekarang - 70 * m,
+            "",
+            false,
+            InfoMedia {
+                jenis: JenisMedia::Lokasi,
+                nama: Some("Kafe Senja".into()),
+                detail: Some("-6.200000,106.816666\nJl. Sudirman No. 1, Jakarta".into()),
+                ..Default::default()
+            },
+        ),
+        lampiran(
+            "r8",
+            RINA,
+            sekarang - 60 * m,
+            "",
+            false,
+            InfoMedia {
+                jenis: JenisMedia::Polling,
+                nama: Some("Makan siang di mana?".into()),
+                detail: Some("Bakso Pak Kumis\nSoto Betawi\nNasi Padang".into()),
+                ..Default::default()
+            },
+        ),
+        lampiran(
+            "r9",
+            RINA,
+            sekarang - 50 * m,
+            "",
+            false,
+            InfoMedia {
+                jenis: JenisMedia::Kontak,
+                nama: Some("Dimas Pratama".into()),
+                ..Default::default()
+            },
+        ),
+    ];
+    store.insert_batch(&media).unwrap();
+    store.offer_name(RINA, "Rina", NameSource::Resmi).unwrap();
     store
         .offer_name(BUDI, "Budi Santoso", NameSource::Resmi)
         .unwrap();
@@ -232,7 +408,11 @@ fn main() -> eframe::Result {
     let opsi = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Obrolan (pratinjau)")
-            .with_inner_size([1040.0, 700.0]),
+            .with_inner_size(if layar == "media2" {
+                [1040.0, 1500.0]
+            } else {
+                [1040.0, 700.0]
+            }),
         ..Default::default()
     };
     eframe::run_native(
@@ -266,6 +446,26 @@ fn main() -> eframe::Result {
                     match other {
                         "chat" => app.open_chat_by_id(BUDI),
                         "grup" => app.open_chat_by_id(GRUP),
+                        "media" | "media2" => {
+                            app.open_chat_by_id(RINA);
+                            for (id, gambar) in [
+                                ("r1", gradien(400, 300, [40, 120, 200], [240, 180, 90])),
+                                ("r2", gradien(432, 540, [200, 80, 120], [250, 200, 120])),
+                                ("r3", stiker()),
+                            ] {
+                                app.terima_media(
+                                    &ctx,
+                                    RINA.into(),
+                                    id.into(),
+                                    HasilMedia::Gambar {
+                                        lebar: gambar.width() as usize,
+                                        tinggi: gambar.height() as usize,
+                                        rgba: gambar.into_raw(),
+                                        berkas: "contoh.jpg".into(),
+                                    },
+                                );
+                            }
+                        }
                         "logout" => {
                             app.open_chat_by_id(BUDI);
                             app.set_confirm_logout(true);

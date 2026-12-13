@@ -153,6 +153,8 @@ pub struct AvatarView<'a> {
     pub slots: &'a HashMap<String, AvatarSlot>,
     /// (JID, apakah grup) yang perlu diminta ke backend setelah frame ini.
     pub minta: &'a RefCell<Vec<(String, bool)>>,
+    /// Lampiran pesan (foto, stiker, ...). `None` di tampilan tanpa lampiran.
+    pub media: Option<&'a crate::media::MediaView<'a>>,
 }
 
 impl AvatarView<'_> {
@@ -317,6 +319,7 @@ mod tests {
             let tampilan = AvatarView {
                 slots: &slots,
                 minta: &minta,
+                media: None,
             };
             tampilan.gambar(
                 ui,
@@ -360,6 +363,7 @@ mod tests {
             let tampilan = AvatarView {
                 slots: &slots,
                 minta: &minta,
+                media: None,
             };
             tampilan.gambar(
                 ui,
