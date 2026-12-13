@@ -37,10 +37,15 @@ impl ChatFilter {
     pub fn matches(self, chat: &ChatSummary) -> bool {
         match self {
             Self::Semua => true,
-            Self::BelumDibaca => chat.unread > 0,
+            Self::BelumDibaca => belum_dibaca(chat),
             Self::Grup => chat.kind == ChatKind::Group,
         }
     }
+}
+
+/// Ada pesan belum dibaca, atau ditandai belum dibaca dari menu.
+pub fn belum_dibaca(chat: &ChatSummary) -> bool {
+    chat.unread > 0 || chat.pengaturan.tandai_belum_dibaca
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +74,8 @@ pub struct AppState {
     pub open: Option<OpenChat>,
     pub notice: Option<String>,
     pub history_progress: Option<u32>,
+    /// Daftar chat sedang menampilkan arsip.
+    pub lihat_arsip: bool,
 }
 
 impl Default for AppState {
@@ -87,6 +94,7 @@ impl AppState {
             open: None,
             notice: None,
             history_progress: None,
+            lihat_arsip: false,
         }
     }
 
@@ -112,10 +120,13 @@ impl AppState {
         }
     }
 
+    /// Chat yang disematkan di paling atas, lalu yang terbaru.
     fn sort_chats(&mut self) {
         self.chats.sort_by(|a, b| {
-            b.last_timestamp
-                .cmp(&a.last_timestamp)
+            b.pengaturan
+                .disematkan
+                .cmp(&a.pengaturan.disematkan)
+                .then_with(|| b.last_timestamp.cmp(&a.last_timestamp))
                 .then_with(|| a.id.cmp(&b.id))
         });
     }
@@ -155,6 +166,8 @@ impl AppState {
                 .all(|c| c.is_ascii_digit() || " +-()".contains(c));
         self.chats
             .iter()
+            // Pencarian juga menemukan chat yang diarsipkan, seperti WhatsApp.
+            .filter(|chat| !query.is_empty() || chat.pengaturan.diarsipkan == self.lihat_arsip)
             .filter(|chat| filter.matches(chat))
             .filter(|chat| {
                 query.is_empty()
@@ -174,7 +187,15 @@ impl AppState {
 
     /// Jumlah chat yang punya pesan belum dibaca.
     pub fn unread_chat_count(&self) -> usize {
-        self.chats.iter().filter(|c| c.unread > 0).count()
+        self.chats
+            .iter()
+            .filter(|c| !c.pengaturan.diarsipkan && belum_dibaca(c))
+            .count()
+    }
+
+    /// Chat yang diarsipkan (untuk baris "Diarsipkan" dan tampilan arsip).
+    pub fn chat_arsip(&self) -> impl Iterator<Item = &ChatSummary> {
+        self.chats.iter().filter(|c| c.pengaturan.diarsipkan)
     }
 
     pub fn can_send(&self) -> bool {
@@ -287,6 +308,7 @@ impl AppState {
                 last_id: message.id.clone(),
                 last_from_me: message.from_me,
                 last_status: message.status,
+                pengaturan: Default::default(),
             }),
         }
         self.sort_chats();
@@ -694,6 +716,7 @@ mod tests {
             last_id: "b".into(),
             last_from_me: false,
             last_status: MessageStatus::Diterima,
+            pengaturan: Default::default(),
         }];
         s.load_snapshot(
             chats,
@@ -736,6 +759,52 @@ mod tests {
         assert_eq!(s.filtered_chats("+62 811", ChatFilter::Semua)[0].id, BUDI);
         assert_eq!(s.filtered_chats("0811", ChatFilter::Semua)[0].id, BUDI);
         assert!(s.filtered_chats("tidak ada", ChatFilter::Semua).is_empty());
+    }
+
+    #[test]
+    fn chat_arsip_terpisah_kecuali_saat_mencari() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "a", 10, "halo", false));
+        masuk(&mut s, msg(SARI, "b", 20, "arsip", false));
+        s.chats
+            .iter_mut()
+            .find(|c| c.id == SARI)
+            .unwrap()
+            .pengaturan
+            .diarsipkan = true;
+        let ids = |v: Vec<&ChatSummary>| v.into_iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            ids(s.filtered_chats("", ChatFilter::Semua)),
+            vec![BUDI.to_owned()]
+        );
+        // Chat arsip tidak dihitung di lencana rel.
+        assert_eq!(s.unread_chat_count(), 1);
+        assert_eq!(s.chat_arsip().count(), 1);
+        s.lihat_arsip = true;
+        assert_eq!(
+            ids(s.filtered_chats("", ChatFilter::Semua)),
+            vec![SARI.to_owned()]
+        );
+        s.lihat_arsip = false;
+        // Pencarian menemukan chat arsip juga.
+        assert_eq!(
+            ids(s.filtered_chats("arsip", ChatFilter::Semua)),
+            vec![SARI.to_owned()]
+        );
+    }
+
+    #[test]
+    fn chat_disematkan_selalu_di_atas() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "a", 10, "lama", false));
+        s.chats[0].pengaturan.disematkan = 5;
+        masuk(&mut s, msg(SARI, "b", 20, "baru", false));
+        assert_eq!(s.chats[0].id, BUDI);
+        // Ditandai belum dibaca tanpa pesan baru tetap dihitung belum dibaca.
+        s.chats[1].unread = 0;
+        s.chats[1].pengaturan.tandai_belum_dibaca = true;
+        assert!(belum_dibaca(&s.chats[1]));
+        assert_eq!(s.filtered_chats("", ChatFilter::BelumDibaca).len(), 2);
     }
 
     #[test]

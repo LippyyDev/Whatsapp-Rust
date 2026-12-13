@@ -19,6 +19,17 @@ pub enum Command {
         msg_id: String,
         buka: bool,
     },
+    /// Arsipkan/sematkan/bisukan/tandai dibaca sebuah chat (ikut ke ponsel).
+    AturChat {
+        chat_id: ChatId,
+        aksi: crate::model::AksiChat,
+    },
+    /// Kirim tanda "dibaca" (centang biru) untuk pesan-pesan ini:
+    /// (pengirim, id pesan).
+    TandaiDibaca {
+        chat_id: ChatId,
+        pesan: Vec<(String, String)>,
+    },
     /// Cabut perangkat dari akun, hapus sesi dan riwayat lokal, mulai dari awal.
     Logout,
     /// Mulai ulang sesi tanpa menghapus apa pun (mis. setelah QR kedaluwarsa).

@@ -376,6 +376,26 @@ fn data_contoh() -> SharedStore {
     ];
     store.insert_batch(&media).unwrap();
     store.offer_name(RINA, "Rina", NameSource::Resmi).unwrap();
+    // Contoh pengaturan chat: Budi disematkan, grup keluarga dibisukan,
+    // satu chat diarsipkan.
+    use obrolan::model::AksiChat;
+    store
+        .atur_chat(BUDI, AksiChat::Sematkan(true), sekarang)
+        .unwrap();
+    store
+        .atur_chat(
+            "120363000000000002@g.us",
+            AksiChat::Bisukan(Some(-1)),
+            sekarang,
+        )
+        .unwrap();
+    store
+        .atur_chat(
+            "6285712345678@s.whatsapp.net",
+            AksiChat::Arsipkan(true),
+            sekarang,
+        )
+        .unwrap();
     store
         .offer_name(BUDI, "Budi Santoso", NameSource::Resmi)
         .unwrap();

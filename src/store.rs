@@ -11,8 +11,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    ChatId, ChatKind, ChatMessage, ChatSummary, InfoMedia, JenisMedia, MessageStatus, NameBook,
-    NameSource, Quote, should_replace_name,
+    AksiChat, ChatId, ChatKind, ChatMessage, ChatSummary, InfoMedia, JenisMedia, MessageStatus,
+    NameBook, NameSource, PengaturanChat, Quote, should_replace_name,
 };
 
 const FLAG_DITERUSKAN: i64 = 1;
@@ -25,7 +25,7 @@ fn flags_dari(m: &ChatMessage) -> i64 {
         | (if m.deleted { FLAG_DIHAPUS } else { 0 })
 }
 
-const VERSI_SKEMA: i64 = 4;
+const VERSI_SKEMA: i64 = 5;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -176,6 +176,18 @@ impl Store {
                  ALTER TABLE messages ADD COLUMN media_anim INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE messages ADD COLUMN media_proto BLOB;
                  PRAGMA user_version = 4;
+                 COMMIT;",
+            )?;
+        }
+        if versi < 5 {
+            // v5: pengaturan chat yang disinkronkan dengan ponsel.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE chats ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE chats ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 5;
                  COMMIT;",
             )?;
         }
@@ -401,9 +413,10 @@ impl Store {
                     (SELECT m.from_me FROM messages m WHERE m.chat_id = c.id
                       ORDER BY m.ts DESC, m.rowid DESC LIMIT 1),
                     (SELECT m.status FROM messages m WHERE m.chat_id = c.id
-                      ORDER BY m.ts DESC, m.rowid DESC LIMIT 1)
+                      ORDER BY m.ts DESC, m.rowid DESC LIMIT 1),
+                    c.archived, c.pinned, c.muted_until, c.marked_unread
              FROM chats c
-             ORDER BY c.last_ts DESC, c.id ASC",
+             ORDER BY c.pinned DESC, c.last_ts DESC, c.id ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(ChatSummary {
@@ -415,6 +428,12 @@ impl Store {
                 last_id: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
                 last_from_me: r.get::<_, Option<bool>>(6)?.unwrap_or(false),
                 last_status: MessageStatus::from_code(r.get::<_, Option<i64>>(7)?.unwrap_or(0)),
+                pengaturan: PengaturanChat {
+                    diarsipkan: r.get(8)?,
+                    disematkan: r.get(9)?,
+                    bisu_sampai: r.get(10)?,
+                    tandai_belum_dibaca: r.get(11)?,
+                },
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -487,6 +506,72 @@ impl Store {
             )
             .optional()?;
         Ok(baris.and_then(|(kind, proto)| Some((JenisMedia::from_code(kind?)?, proto?))))
+    }
+
+    /// Menerapkan satu perubahan pengaturan chat. Chat yang belum ada
+    /// dibuat dulu (mis. arsip dari ponsel untuk chat tanpa pesan lokal).
+    /// `sekarang` dipakai sebagai waktu sematan. `true` bila ada yang berubah.
+    pub fn atur_chat(&mut self, chat_id: &str, aksi: AksiChat, sekarang: i64) -> StoreResult<bool> {
+        let Some(kind) = ChatKind::from_jid(chat_id) else {
+            return Ok(false);
+        };
+        self.ensure_chat(chat_id, kind)?;
+        let n = match aksi {
+            AksiChat::Arsipkan(ya) => self.conn.execute(
+                "UPDATE chats SET archived = ?2 WHERE id = ?1 AND archived <> ?2",
+                params![chat_id, ya],
+            )?,
+            AksiChat::Sematkan(ya) => self.conn.execute(
+                "UPDATE chats SET pinned = ?2 WHERE id = ?1 AND (pinned > 0) <> ?3",
+                params![chat_id, if ya { sekarang.max(1) } else { 0 }, ya],
+            )?,
+            AksiChat::Bisukan(sampai) => self.conn.execute(
+                "UPDATE chats SET muted_until = ?2 WHERE id = ?1 AND muted_until <> ?2",
+                params![chat_id, sampai.unwrap_or(0)],
+            )?,
+            AksiChat::TandaiDibaca(true) => {
+                let a = self.mark_read(chat_id)?;
+                let b = self.conn.execute(
+                    "UPDATE chats SET marked_unread = 0 WHERE id = ?1 AND marked_unread <> 0",
+                    params![chat_id],
+                )?;
+                a + b
+            }
+            AksiChat::TandaiDibaca(false) => self.conn.execute(
+                "UPDATE chats SET marked_unread = 1 WHERE id = ?1 AND marked_unread = 0",
+                params![chat_id],
+            )?,
+        };
+        Ok(n > 0)
+    }
+
+    /// Pesan masuk yang belum dibaca di sebuah chat: (pengirim, id), untuk
+    /// dikirimi tanda "dibaca" (centang biru) ke pengirimnya.
+    pub fn belum_dibaca(&self, chat_id: &str) -> StoreResult<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT sender, msg_id FROM messages
+             WHERE chat_id = ?1 AND is_read = 0 AND from_me = 0
+             ORDER BY ts LIMIT 500",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// ID chat yang dipakai di sini untuk sebuah JID dari server: dirinya
+    /// sendiri, atau nomor telepon bila JID itu LID yang sudah dipetakan.
+    pub fn chat_kanonik(&self, jid: &str) -> StoreResult<String> {
+        if jid.ends_with("@lid") {
+            let pn: Option<String> = self
+                .conn
+                .query_row("SELECT pn FROM aliases WHERE lid = ?1", params![jid], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(pn) = pn {
+                return Ok(pn);
+            }
+        }
+        Ok(jid.to_owned())
     }
 
     /// Menandai semua pesan masuk sebuah chat sebagai sudah dibaca.
@@ -631,6 +716,7 @@ fn refresh_preview(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> rusqlite::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::AksiChat;
     use crate::testutil::TempDir;
 
     fn pesan(chat: &str, id: &str, ts: i64, text: &str, dari_saya: bool) -> NewMessage {
@@ -1011,6 +1097,67 @@ mod tests {
 
         s.clear_all().unwrap();
         assert_eq!(s.load_names().unwrap().nomor_jid(LID), None);
+    }
+
+    #[test]
+    fn pengaturan_chat_tersimpan_dan_mengatur_urutan() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "lama", false))
+            .unwrap();
+        s.insert_message(&pesan(GRUP, "g", 20, "baru", false))
+            .unwrap();
+        assert_eq!(s.load_chats().unwrap()[0].id, GRUP);
+
+        // Disematkan naik ke atas walau pesannya lebih lama.
+        assert!(s.atur_chat(BUDI, AksiChat::Sematkan(true), 100).unwrap());
+        assert!(!s.atur_chat(BUDI, AksiChat::Sematkan(true), 200).unwrap());
+        let chats = s.load_chats().unwrap();
+        assert_eq!(chats[0].id, BUDI);
+        assert_eq!(chats[0].pengaturan.disematkan, 100);
+
+        assert!(s.atur_chat(GRUP, AksiChat::Arsipkan(true), 0).unwrap());
+        assert!(s.atur_chat(GRUP, AksiChat::Bisukan(Some(-1)), 0).unwrap());
+        assert!(s.atur_chat(GRUP, AksiChat::TandaiDibaca(false), 0).unwrap());
+        let grup = s
+            .load_chats()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == GRUP)
+            .unwrap();
+        assert!(grup.pengaturan.diarsipkan);
+        assert!(grup.pengaturan.bisu(1_000_000));
+        assert!(grup.pengaturan.tandai_belum_dibaca);
+
+        // Tandai dibaca membersihkan tanda dan pesan belum dibaca.
+        assert_eq!(
+            s.belum_dibaca(GRUP).unwrap(),
+            vec![(GRUP.to_owned(), "g".to_owned())]
+        );
+        assert!(s.atur_chat(GRUP, AksiChat::TandaiDibaca(true), 0).unwrap());
+        assert!(s.belum_dibaca(GRUP).unwrap().is_empty());
+        let grup = s
+            .load_chats()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == GRUP)
+            .unwrap();
+        assert!(!grup.pengaturan.tandai_belum_dibaca);
+        assert_eq!(grup.unread, 0);
+
+        // Chat yang belum ada dibuat (arsip dari ponsel untuk chat tanpa pesan).
+        assert!(
+            s.atur_chat("777@g.us", AksiChat::Arsipkan(true), 0)
+                .unwrap()
+        );
+        // JID tak dikenal diabaikan.
+        assert!(
+            !s.atur_chat("status@broadcast", AksiChat::Arsipkan(true), 0)
+                .unwrap()
+        );
+        // LID yang dipetakan dipakai sebagai nomornya.
+        s.offer_alias("9@lid", "62811@s.whatsapp.net").unwrap();
+        assert_eq!(s.chat_kanonik("9@lid").unwrap(), BUDI);
+        assert_eq!(s.chat_kanonik("8@lid").unwrap(), "8@lid");
     }
 
     #[test]

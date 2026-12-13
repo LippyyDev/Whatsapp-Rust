@@ -306,6 +306,37 @@ pub struct ChatSummary {
     /// Pesan terakhir dikirim oleh kita (pratinjau diberi centang).
     pub last_from_me: bool,
     pub last_status: MessageStatus,
+    /// Diarsipkan, disematkan, dibisukan, ditandai belum dibaca.
+    pub pengaturan: PengaturanChat,
+}
+
+/// Pengaturan per chat yang disinkronkan dengan ponsel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PengaturanChat {
+    pub diarsipkan: bool,
+    /// Detik Unix saat disematkan; 0 bila tidak disematkan.
+    pub disematkan: i64,
+    /// Detik Unix akhir bisu; -1 selamanya; 0 tidak dibisukan.
+    pub bisu_sampai: i64,
+    pub tandai_belum_dibaca: bool,
+}
+
+impl PengaturanChat {
+    pub fn bisu(&self, sekarang: i64) -> bool {
+        self.bisu_sampai == -1 || self.bisu_sampai > sekarang
+    }
+}
+
+/// Perubahan pengaturan chat yang diminta pengguna.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AksiChat {
+    Arsipkan(bool),
+    Sematkan(bool),
+    /// `Some(detik)`: bisukan sampai detik Unix itu (-1 = selamanya);
+    /// `None`: bunyikan lagi.
+    Bisukan(Option<i64>),
+    /// `true`: tandai sudah dibaca; `false`: tandai belum dibaca.
+    TandaiDibaca(bool),
 }
 
 /// Dari mana sebuah nama berasal. Urutan menentukan prioritas: sumber yang

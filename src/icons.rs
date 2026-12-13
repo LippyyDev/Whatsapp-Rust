@@ -507,3 +507,53 @@ pub fn pin(p: &Painter, c: Pos2, s: f32, col: Color32, lubang: Color32) {
     );
     p.circle_filled(kepala, 2.8 * u, lubang);
 }
+
+/// Panah kembali (kiri).
+pub fn kembali(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    let w = 2.0 * u;
+    line(p, vec![q(8.0, 0.0), q(-7.0, 0.0)], w, col);
+    line(p, vec![q(-1.0, -6.5), q(-7.5, 0.0), q(-1.0, 6.5)], w, col);
+}
+
+/// Paku penanda (chat disematkan).
+pub fn sematan(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    // Kepala paku miring 45°, batang ke kiri bawah.
+    fill(
+        p,
+        vec![
+            q(1.0, -9.0),
+            q(9.0, -1.0),
+            q(5.0, 1.0),
+            q(1.5, 4.5),
+            q(-4.5, -1.5),
+            q(-1.0, -5.0),
+        ],
+        col,
+    );
+    line(p, vec![q(-1.5, 1.5), q(-8.0, 8.0)], 1.8 * u, col);
+}
+
+/// Pengeras suara dicoret (chat dibisukan).
+pub fn bisu(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    fill(
+        p,
+        vec![
+            q(-9.0, -3.5),
+            q(-5.0, -3.5),
+            q(1.0, -8.5),
+            q(1.0, 8.5),
+            q(-5.0, 3.5),
+            q(-9.0, 3.5),
+        ],
+        col,
+    );
+    let w = 1.8 * u;
+    line(p, vec![q(4.5, -3.5), q(11.0, 3.5)], w, col);
+    line(p, vec![q(4.5, 3.5), q(11.0, -3.5)], w, col);
+}

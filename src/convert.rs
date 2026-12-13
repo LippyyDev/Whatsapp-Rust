@@ -6,8 +6,8 @@ use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 
 use crate::model::{
-    ChatId, ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameSource, Quote,
-    SENDER_SAYA,
+    AksiChat, ChatId, ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameSource,
+    Quote, SENDER_SAYA,
 };
 use crate::store::NewMessage;
 
@@ -33,6 +33,8 @@ pub struct Inbound {
 pub struct HistoryImport {
     pub messages: Vec<NewMessage>,
     pub names: Vec<NameOffer>,
+    /// Pengaturan chat dari ponsel: (chat, perubahan, waktu sematan).
+    pub pengaturan: Vec<(ChatId, AksiChat, i64)>,
 }
 
 /// Merapikan JID bertipe teks (membuang bagian perangkat). Bila tidak bisa
@@ -41,6 +43,18 @@ pub fn normalize_jid(raw: &str) -> String {
     raw.parse::<Jid>()
         .map(|jid| jid.to_non_ad_string())
         .unwrap_or_else(|_| raw.to_owned())
+}
+
+/// Waktu akhir bisu dari WhatsApp (milidetik, kadang detik; negatif berarti
+/// selamanya) menjadi detik Unix, atau -1 untuk selamanya.
+pub fn akhir_bisu(nilai: i64) -> i64 {
+    if nilai < 0 {
+        -1
+    } else if nilai > 100_000_000_000 {
+        nilai / 1000
+    } else {
+        nilai
+    }
 }
 
 /// Isi pesan yang kita tampilkan: teks (atau keterangan lampiran), info
@@ -580,6 +594,26 @@ pub fn import_history(sync: &wa::HistorySync, own: &[String]) -> HistoryImport {
             });
         }
 
+        if conv.archived == Some(true) {
+            out.pengaturan
+                .push((chat_id.clone(), AksiChat::Arsipkan(true), 0));
+        }
+        if let Some(waktu) = conv.pinned.filter(|t| *t > 0) {
+            out.pengaturan
+                .push((chat_id.clone(), AksiChat::Sematkan(true), i64::from(waktu)));
+        }
+        if let Some(akhir) = conv.mute_end_time.filter(|t| *t != 0) {
+            out.pengaturan.push((
+                chat_id.clone(),
+                AksiChat::Bisukan(Some(akhir_bisu(akhir as i64))),
+                0,
+            ));
+        }
+        if conv.marked_as_unread == Some(true) {
+            out.pengaturan
+                .push((chat_id.clone(), AksiChat::TandaiDibaca(false), 0));
+        }
+
         for entry in &conv.messages {
             let Some(web) = entry.message.as_option() else {
                 continue;
@@ -805,6 +839,13 @@ mod tests {
         assert_eq!(media.jenis, JenisMedia::Polling);
         assert_eq!(media.detail.as_deref(), Some("Bakso\nSoto"));
         assert!(isi.proto.is_none());
+    }
+
+    #[test]
+    fn akhir_bisu_dinormalkan_ke_detik() {
+        assert_eq!(akhir_bisu(-1), -1);
+        assert_eq!(akhir_bisu(1_700_000_000_000), 1_700_000_000);
+        assert_eq!(akhir_bisu(1_700_000_000), 1_700_000_000);
     }
 
     #[test]

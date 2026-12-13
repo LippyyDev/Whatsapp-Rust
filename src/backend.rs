@@ -25,7 +25,7 @@ use whatsapp_rust::{HookError, InboundDurabilityHook};
 use crate::avatar::{self, CacheFoto, IsiCache};
 use crate::convert::{self, NameOffer};
 use crate::events::{BackendEvent, Command};
-use crate::model::{ChatId, ChatKind, ChatMessage, MessageStatus, SENDER_SAYA};
+use crate::model::{AksiChat, ChatId, ChatKind, ChatMessage, MessageStatus, SENDER_SAYA};
 use crate::paths::{self, DataDirs};
 use crate::store::{NewMessage, SharedStore, Store, StoreResult, lock_store};
 
@@ -486,6 +486,28 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             }
         }
         Event::Receipt(receipt) => proses_receipt(&shared, receipt).await,
+        Event::ArchiveUpdate(u) => {
+            let aksi = AksiChat::Arsipkan(u.action.archived.unwrap_or(false));
+            atur_dari_ponsel(&shared, &u.jid, aksi, u.timestamp.as_secs()).await;
+        }
+        Event::PinUpdate(u) => {
+            let aksi = AksiChat::Sematkan(u.action.pinned.unwrap_or(false));
+            atur_dari_ponsel(&shared, &u.jid, aksi, u.timestamp.as_secs()).await;
+        }
+        Event::MuteUpdate(u) => {
+            let aksi = if u.action.muted.unwrap_or(false) {
+                AksiChat::Bisukan(Some(convert::akhir_bisu(
+                    u.action.mute_end_timestamp.unwrap_or(-1),
+                )))
+            } else {
+                AksiChat::Bisukan(None)
+            };
+            atur_dari_ponsel(&shared, &u.jid, aksi, u.timestamp.as_secs()).await;
+        }
+        Event::MarkChatAsReadUpdate(u) => {
+            let aksi = AksiChat::TandaiDibaca(u.action.read.unwrap_or(true));
+            atur_dari_ponsel(&shared, &u.jid, aksi, u.timestamp.as_secs()).await;
+        }
         Event::HistorySync(lazy) => {
             import_history(&shared, (**lazy).clone()).await;
             lengkapi_alias(shared.clone(), client, true);
@@ -555,6 +577,11 @@ async fn import_history(shared: &Arc<Shared>, lazy: LazyHistory) {
         for offer in &import.names {
             guard
                 .offer_name(&offer.jid, &offer.name, offer.source)
+                .map_err(|e| e.to_string())?;
+        }
+        for (chat, aksi, waktu) in &import.pengaturan {
+            guard
+                .atur_chat(chat, *aksi, *waktu)
                 .map_err(|e| e.to_string())?;
         }
         Ok((import.messages.len(), baru))
@@ -644,7 +671,10 @@ async fn after_fatal(
             Command::SendText { .. } => emit.emit(BackendEvent::Notice(
                 "Belum tersambung, pesan tidak dikirim.".into(),
             )),
-            Command::Avatars(_) | Command::UnduhMedia { .. } => {}
+            Command::Avatars(_)
+            | Command::UnduhMedia { .. }
+            | Command::AturChat { .. }
+            | Command::TandaiDibaca { .. } => {}
         }
     }
     SessionEnd::Quit
@@ -816,6 +846,99 @@ async fn pekerja_avatar(
             }
         }
         tokio::time::sleep(JEDA_ANTAR_FOTO).await;
+    }
+}
+
+/// Menerapkan pengaturan chat yang diubah di ponsel (atau perangkat lain).
+async fn atur_dari_ponsel(shared: &Arc<Shared>, jid: &Jid, aksi: AksiChat, waktu: i64) {
+    let jid = jid.to_non_ad_string();
+    let hasil = db(&shared.store, move |s| {
+        let id = s.chat_kanonik(&jid)?;
+        s.atur_chat(&id, aksi, waktu)
+    })
+    .await;
+    match hasil {
+        Ok(true) => shared.emit.emit(BackendEvent::Reload),
+        Ok(false) => {}
+        Err(e) => log::warn!("pengaturan chat gagal disimpan: {e}"),
+    }
+}
+
+/// Mengubah pengaturan chat atas permintaan pengguna: dikirim ke server
+/// dulu (supaya ikut berubah di ponsel), lalu disimpan lokal.
+async fn atur_chat_server(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    chat_id: String,
+    aksi: AksiChat,
+) {
+    if !*shared.online.borrow() {
+        shared.emit.emit(BackendEvent::Notice(
+            "Belum tersambung; pengaturan chat belum bisa diubah.".into(),
+        ));
+        return;
+    }
+    let Ok(jid) = chat_id.parse::<Jid>() else {
+        return;
+    };
+    let aksi_server = client.chat_actions();
+    let hasil = match aksi {
+        AksiChat::Arsipkan(true) => aksi_server.archive_chat(&jid, None).await,
+        AksiChat::Arsipkan(false) => aksi_server.unarchive_chat(&jid, None).await,
+        AksiChat::Sematkan(true) => aksi_server.pin_chat(&jid).await,
+        AksiChat::Sematkan(false) => aksi_server.unpin_chat(&jid).await,
+        AksiChat::Bisukan(Some(-1)) => aksi_server.mute_chat(&jid).await,
+        AksiChat::Bisukan(Some(sampai)) => aksi_server.mute_chat_until(&jid, sampai * 1000).await,
+        AksiChat::Bisukan(None) => aksi_server.unmute_chat(&jid).await,
+        AksiChat::TandaiDibaca(dibaca) => aksi_server.mark_chat_as_read(&jid, dibaca, None).await,
+    };
+    match hasil {
+        Ok(()) => {
+            let sekarang = now_secs();
+            let id = chat_id.clone();
+            match db(&shared.store, move |s| s.atur_chat(&id, aksi, sekarang)).await {
+                Ok(_) => shared.emit.emit(BackendEvent::Reload),
+                Err(e) => log::warn!("pengaturan chat gagal disimpan: {e}"),
+            }
+        }
+        Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
+            "Pengaturan chat gagal dikirim ke WhatsApp: {e}"
+        ))),
+    }
+}
+
+/// Mengirim tanda "dibaca" (centang biru) untuk pesan yang baru dibaca.
+/// Di grup, tanda dikirim per pengirim.
+async fn kirim_tanda_baca(client: Arc<Client>, chat_id: String, pesan: Vec<(String, String)>) {
+    let Ok(chat) = chat_id.parse::<Jid>() else {
+        return;
+    };
+    let grup = chat_id.ends_with("@g.us");
+    let mut per_pengirim: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (pengirim, id) in pesan {
+        per_pengirim
+            .entry(if grup { pengirim } else { String::new() })
+            .or_default()
+            .push(id);
+    }
+    for (pengirim, ids) in per_pengirim {
+        let pengirim_jid = if grup {
+            match pengirim.parse::<Jid>() {
+                Ok(j) => Some(j),
+                Err(_) => continue,
+            }
+        } else {
+            None
+        };
+        for potong in ids.chunks(50) {
+            let refs: Vec<&str> = potong.iter().map(String::as_str).collect();
+            if let Err(e) = client
+                .mark_as_read(&chat, pengirim_jid.as_ref(), &refs)
+                .await
+            {
+                log::info!("tanda dibaca belum terkirim: {e}");
+            }
+        }
     }
 }
 
@@ -1100,6 +1223,12 @@ async fn run_session(
                 }
                 Some(Command::SendText { chat_id, text }) => {
                     queue_send(&client, &shared, &mut sends, chat_id, text).await;
+                }
+                Some(Command::AturChat { chat_id, aksi }) => {
+                    sends.spawn(atur_chat_server(client.clone(), shared.clone(), chat_id, aksi));
+                }
+                Some(Command::TandaiDibaca { chat_id, pesan }) => {
+                    sends.spawn(kirim_tanda_baca(client.clone(), chat_id, pesan));
                 }
                 Some(Command::UnduhMedia { chat_id, msg_id, buka }) => {
                     sends.spawn(unduh_media(

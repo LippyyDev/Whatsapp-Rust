@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, Layout, Margin, Pos2, RichText, Sense, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, Layout, Margin, Pos2, RichText, Sense, Vec2, pos2, vec2,
+};
 
 use crate::avatar::{self, AvatarSlot, AvatarView};
 use crate::backend::Backend;
@@ -19,7 +21,7 @@ use crate::events::{BackendEvent, Command};
 use crate::format;
 use crate::icons;
 use crate::media::{HasilMedia, KunciMedia, MediaSlot, MediaView};
-use crate::model::{ChatKind, ChatSummary};
+use crate::model::{AksiChat, ChatKind, ChatSummary};
 use crate::qr::{QrModules, ZONA_TENANG};
 use crate::state::{AppState, ChatFilter, Effect, Phase};
 use crate::store::{SharedStore, lock_store};
@@ -162,8 +164,35 @@ impl ObrolanApp {
         for effect in effects {
             match effect {
                 Effect::MarkRead(chat_id) => {
-                    if let Err(e) = lock_store(&self.store).mark_read(&chat_id) {
-                        log::warn!("gagal menandai dibaca: {e}");
+                    // Kumpulkan dulu pesan yang baru dibaca untuk tanda "dibaca"
+                    // (centang biru) ke pengirimnya, lalu tandai di penyimpanan.
+                    let (pesan, ditandai) = {
+                        let store = lock_store(&self.store);
+                        let pesan = store.belum_dibaca(&chat_id).unwrap_or_default();
+                        if let Err(e) = store.mark_read(&chat_id) {
+                            log::warn!("gagal menandai dibaca: {e}");
+                        }
+                        let ditandai = self
+                            .state
+                            .chats
+                            .iter()
+                            .any(|c| c.id == chat_id && c.pengaturan.tandai_belum_dibaca);
+                        (pesan, ditandai)
+                    };
+                    if !pesan.is_empty() {
+                        self.command(Command::TandaiDibaca {
+                            chat_id: chat_id.clone(),
+                            pesan,
+                        });
+                    }
+                    if ditandai {
+                        if let Some(c) = self.state.chats.iter_mut().find(|c| c.id == chat_id) {
+                            c.pengaturan.tandai_belum_dibaca = false;
+                        }
+                        self.command(Command::AturChat {
+                            chat_id,
+                            aksi: AksiChat::TandaiDibaca(true),
+                        });
                     }
                 }
                 Effect::Reload => self.reload_from_store(),
@@ -221,10 +250,18 @@ impl ObrolanApp {
 
     /// Mengambil semua kabar yang menunggu dari backend.
     pub fn pump(&mut self, ctx: &egui::Context) {
-        loop {
+        // Banyak "muat ulang" dalam satu frame (mis. saat sinkronisasi penuh
+        // dari ponsel) cukup dikerjakan sekali di akhir.
+        let mut muat_ulang = false;
+        // Batasi kerja per frame agar UI tetap responsif saat banjir kabar.
+        for putaran in 0.. {
+            if putaran == 2000 {
+                ctx.request_repaint();
+                break;
+            }
             let event = match &self.backend {
                 Some(backend) => backend.events.try_recv(),
-                None => return,
+                None => break,
             };
             match event {
                 Ok(BackendEvent::Avatar { jid, bytes }) => self.terima_foto(ctx, jid, &bytes),
@@ -241,22 +278,29 @@ impl ObrolanApp {
                         &event,
                         BackendEvent::Message { message, .. } if message.from_me
                     );
-                    let efek = self.state.apply(event);
+                    let mut efek = self.state.apply(event);
+                    if efek.contains(&Effect::Reload) {
+                        muat_ulang = true;
+                        efek.retain(|e| *e != Effect::Reload);
+                    }
                     self.run_effects(efek);
                     if pesan_keluar {
                         self.jump_to_bottom = true;
                     }
                 }
-                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     self.backend = None;
                     self.state.apply(BackendEvent::Fatal(
                         "Proses latar belakang berhenti tak terduga. Tutup lalu buka lagi aplikasi."
                             .into(),
                     ));
-                    return;
+                    break;
                 }
             }
+        }
+        if muat_ulang {
+            self.reload_from_store();
         }
     }
 
@@ -688,13 +732,24 @@ impl ObrolanApp {
 
         // Tab lain belum ada di aplikasi ini: tampil redup agar susunannya sama
         // dengan WhatsApp, dan tooltip-nya jujur.
-        let tab_lain: [(&str, GambarIkon, f32); 5] = [
+        let tab_lain: [(&str, GambarIkon, f32); 4] = [
             ("Panggilan", icons::phone, 86.0),
             ("Status", icons::status_ring, 134.0),
             ("Saluran", icons::channels, 182.0),
             ("Komunitas", icons::people, 230.0),
-            ("Diarsipkan", icons::archive, 308.0),
         ];
+        // Tab Diarsipkan: membuka daftar chat yang diarsipkan.
+        let arsip = kotak(308.0);
+        let resp_arsip = ui.interact(arsip, egui::Id::unique(("rel", "arsip")), Sense::click());
+        if self.state.lihat_arsip {
+            ui.painter().rect_filled(arsip, 22.0, pal.row_selected);
+        } else if resp_arsip.hovered() {
+            ui.painter().rect_filled(arsip, 22.0, pal.row_hover);
+        }
+        icons::archive(ui.painter(), arsip.center(), 24.0, pal.text_secondary);
+        if resp_arsip.on_hover_text("Diarsipkan").clicked() {
+            self.state.lihat_arsip = !self.state.lihat_arsip;
+        }
         for (nama, gambar, y) in tab_lain {
             let r = kotak(y);
             let resp = ui.interact(r, egui::Id::unique(("rel", nama)), Sense::hover());
@@ -732,11 +787,24 @@ impl ObrolanApp {
             .inner_margin(Margin::symmetric(16, 0))
             .show(ui, |ui| {
                 ui.add_space(14.0);
+                let mut tutup_arsip = false;
                 ui.horizontal(|ui| {
+                    if self.state.lihat_arsip {
+                        if icon_button(ui, pal, 36.0, |p, c| icons::kembali(p, c, 22.0, pal.text))
+                            .on_hover_text("Kembali ke Chat")
+                            .clicked()
+                        {
+                            tutup_arsip = true;
+                        }
+                    }
                     ui.label(
-                        RichText::new("Chat")
-                            .font(theme::font_semibold(24.0))
-                            .color(pal.text),
+                        RichText::new(if self.state.lihat_arsip {
+                            "Diarsipkan"
+                        } else {
+                            "Chat"
+                        })
+                        .font(theme::font_semibold(24.0))
+                        .color(pal.text),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let resp = icon_button(ui, pal, 36.0, |p, c| {
@@ -750,6 +818,9 @@ impl ObrolanApp {
                         });
                     });
                 });
+                if tutup_arsip {
+                    self.state.lihat_arsip = false;
+                }
                 ui.add_space(8.0);
                 self.status_banner(ui, pal);
                 self.search_box(ui, pal);
@@ -784,7 +855,29 @@ impl ObrolanApp {
                 ui.label(RichText::new(pesan).color(pal.text_secondary));
             });
         }
+        // Baris "Diarsipkan" di atas daftar, seperti WhatsApp.
+        if !self.state.lihat_arsip && self.search.trim().is_empty() {
+            let arsip: Vec<&ChatSummary> = self.state.chat_arsip().collect();
+            if !arsip.is_empty() {
+                let belum = arsip
+                    .iter()
+                    .filter(|c| crate::state::belum_dibaca(c))
+                    .count();
+                if baris_arsip(ui, pal, belum).clicked() {
+                    self.state.lihat_arsip = true;
+                }
+            }
+        }
+        if self.state.lihat_arsip && daftar.is_empty() && self.search.trim().is_empty() {
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("Tidak ada chat yang diarsipkan.").color(pal.text_secondary),
+                );
+            });
+        }
         let mut dipilih: Option<ChatSummary> = None;
+        let mut aksi: Option<(String, AksiChat)> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show_rows(ui, TINGGI_BARIS_CHAT, daftar.len(), |ui, rentang| {
@@ -792,13 +885,23 @@ impl ObrolanApp {
                     let judul = self.state.title_of(&chat.id, chat.kind);
                     let terpilih = dibuka.as_deref() == Some(chat.id.as_str());
                     let waktu = format::chat_list_time(chat.last_timestamp, sekarang, offset);
-                    if chat_row(ui, pal, view, chat, &judul, &waktu, terpilih).clicked() {
+                    let resp = chat_row(ui, pal, view, chat, &judul, &waktu, terpilih);
+                    if resp.clicked() {
                         dipilih = Some(chat.clone());
                     }
+                    resp.context_menu(|ui| {
+                        if let Some(a) = menu_chat(ui, chat, sekarang) {
+                            aksi = Some((chat.id.clone(), a));
+                            ui.close();
+                        }
+                    });
                 }
             });
         if let Some(chat) = dipilih {
             self.open_chat(&chat);
+        }
+        if let Some((chat_id, aksi)) = aksi {
+            self.command(Command::AturChat { chat_id, aksi });
         }
     }
 
@@ -1332,7 +1435,7 @@ fn chat_row(
 
     let kiri = rect.left() + 20.0 + RADIUS_AVATAR * 2.0 + 14.0;
     let kanan = rect.right() - 22.0;
-    let belum_dibaca = chat.unread > 0;
+    let belum_dibaca = crate::state::belum_dibaca(chat);
     let warna_waktu = if belum_dibaca {
         pal.accent
     } else {
@@ -1358,7 +1461,25 @@ fn chat_row(
     ui.painter()
         .galley(pos2(kiri, rect.top() + 12.0), galley_judul, pal.text);
 
-    let ruang_lencana = if belum_dibaca { 34.0 } else { 0.0 };
+    // Ikon bisu dan sematan di kanan baris pratinjau, sebelum lencana.
+    let bisu = chat.pengaturan.bisu(format::now_secs());
+    let mut x_ikon = kanan - if belum_dibaca { 30.0 } else { 0.0 };
+    let y_ikon = rect.top() + 48.0;
+    for (aktif, gambar) in [
+        (chat.pengaturan.disematkan > 0, icons::sematan as GambarIkon),
+        (bisu, icons::bisu as GambarIkon),
+    ] {
+        if aktif {
+            gambar(
+                ui.painter(),
+                pos2(x_ikon - 9.0, y_ikon),
+                17.0,
+                pal.text_secondary,
+            );
+            x_ikon -= 22.0;
+        }
+    }
+    let ruang_lencana = kanan - x_ikon;
     let ada_pratinjau = !chat.preview.is_empty();
     let pratinjau = if ada_pratinjau {
         // Di grup, pesan terakhir kita diberi awalan "Anda:" (di chat pribadi cukup centang).
@@ -1397,14 +1518,118 @@ fn chat_row(
         pal.text_secondary,
     );
     if belum_dibaca {
-        badge(
-            ui.painter(),
-            pal,
-            pos2(kanan - 10.0, rect.top() + 48.0),
-            chat.unread,
+        // Chat yang dibisukan memakai lencana abu-abu, seperti WhatsApp.
+        let pal_lencana = if bisu {
+            Palette {
+                accent: pal.text_secondary.gamma_multiply(0.8),
+                ..*pal
+            }
+        } else {
+            *pal
+        };
+        if chat.unread > 0 {
+            badge(
+                ui.painter(),
+                &pal_lencana,
+                pos2(kanan - 10.0, rect.top() + 48.0),
+                chat.unread,
+            );
+        } else {
+            // Ditandai belum dibaca: titik hijau tanpa angka.
+            ui.painter().circle_filled(
+                pos2(kanan - 10.0, rect.top() + 48.0),
+                6.0,
+                pal_lencana.accent,
+            );
+        }
+    }
+    resp
+}
+
+/// Baris "Diarsipkan" di atas daftar chat.
+fn baris_arsip(ui: &mut egui::Ui, pal: &Palette, belum_dibaca: usize) -> egui::Response {
+    let lebar = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(lebar, 50.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let isi = rect.shrink2(vec2(8.0, 2.0));
+    if resp.hovered() {
+        ui.painter().rect_filled(isi, 10.0, pal.row_hover);
+    }
+    let p = ui.painter();
+    icons::archive(
+        p,
+        pos2(rect.left() + 20.0 + RADIUS_AVATAR, rect.center().y),
+        22.0,
+        pal.accent,
+    );
+    let kiri = rect.left() + 20.0 + RADIUS_AVATAR * 2.0 + 14.0;
+    p.text(
+        pos2(kiri, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Diarsipkan",
+        theme::font(16.0),
+        pal.text,
+    );
+    if belum_dibaca > 0 {
+        p.text(
+            pos2(rect.right() - 22.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            belum_dibaca.to_string(),
+            theme::font(13.0),
+            pal.accent,
         );
     }
     resp
+}
+
+/// Menu klik-kanan sebuah chat. Mengembalikan aksi yang dipilih.
+fn menu_chat(ui: &mut egui::Ui, chat: &ChatSummary, sekarang: i64) -> Option<AksiChat> {
+    let p = chat.pengaturan;
+    let mut aksi = None;
+    if ui
+        .button(if p.diarsipkan {
+            "Batalkan pengarsipan"
+        } else {
+            "Arsipkan chat"
+        })
+        .clicked()
+    {
+        aksi = Some(AksiChat::Arsipkan(!p.diarsipkan));
+    }
+    if ui
+        .button(if p.disematkan > 0 {
+            "Lepas sematan"
+        } else {
+            "Sematkan chat"
+        })
+        .clicked()
+    {
+        aksi = Some(AksiChat::Sematkan(p.disematkan == 0));
+    }
+    if p.bisu(sekarang) {
+        if ui.button("Bunyikan notifikasi").clicked() {
+            aksi = Some(AksiChat::Bisukan(None));
+        }
+    } else {
+        ui.menu_button("Bisukan notifikasi", |ui| {
+            for (label, detik) in [("8 jam", 8 * 3600), ("1 minggu", 7 * 86_400)] {
+                if ui.button(label).clicked() {
+                    aksi = Some(AksiChat::Bisukan(Some(sekarang + detik)));
+                }
+            }
+            if ui.button("Selalu").clicked() {
+                aksi = Some(AksiChat::Bisukan(Some(-1)));
+            }
+        });
+    }
+    if crate::state::belum_dibaca(chat) {
+        if ui.button("Tandai sudah dibaca").clicked() {
+            aksi = Some(AksiChat::TandaiDibaca(true));
+        }
+    } else if ui.button("Tandai belum dibaca").clicked() {
+        aksi = Some(AksiChat::TandaiDibaca(false));
+    }
+    aksi
 }
 
 /// Membuka folder di pengelola berkas sistem (Explorer di Windows).
