@@ -1,0 +1,16 @@
+OBROLAN - klien WhatsApp TIDAK RESMI (proyek belajar)
+
+Harap baca sebelum memasang.
+
+1. Bukan produk WhatsApp atau Meta. Proyek ini tidak berafiliasi dengan keduanya.
+
+2. Risiko akun diblokir. Memakai klien tidak resmi melanggar ketentuan layanan WhatsApp. Akun yang dipakai bisa dibatasi atau ditangguhkan kapan saja tanpa peringatan. Gunakan NOMOR CADANGAN, bukan nomor utama Anda.
+
+3. Data disimpan di komputer ini, di folder %APPDATA%\Obrolan:
+   - sesi.db berisi KUNCI akun Anda. Siapa pun yang memegang berkas ini bisa bertindak sebagai perangkat Anda. Jangan dibagikan.
+   - riwayat.db berisi pesan Anda TANPA enkripsi.
+   Tombol "Keluar (logout)" di aplikasi mencabut perangkat dari akun dan menghapus kedua berkas itu.
+
+4. Aplikasi ini belum pernah diuji pembuatnya dengan akun WhatsApp sungguhan. Anda memakainya dengan risiko sendiri.
+
+5. Installer ini tidak bertanda tangan digital, jadi Windows SmartScreen bisa menampilkan peringatan "pengembang tidak dikenal".

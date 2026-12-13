@@ -34,13 +34,33 @@ Mengirim atau melihat gambar, video, stiker, dokumen, dan pesan suara; membalas/
 
 ## Unduh dan jalankan (Windows 10/11, 64-bit)
 
-Tidak perlu memasang Rust. File `.exe` dibangun oleh GitHub Actions.
+Tidak perlu memasang Rust. Semua file dibangun oleh GitHub Actions. Setiap run workflow **Windows** yang hijau menghasilkan dua artifact:
 
-1. Buka tab **Actions** repositori ini, pilih workflow **Windows**, lalu pilih jalankan terbaru yang berstatus hijau.
-2. Di bagian **Artifacts** paling bawah, unduh **obrolan-windows-x64** (perlu masuk ke akun GitHub). Hasilnya berkas `.zip`.
-3. Ekstrak `obrolan.exe` ke folder mana pun dan jalankan dengan klik ganda. Tidak ada installer.
-4. Windows SmartScreen mungkin menampilkan "Windows protected your PC" karena `.exe` ini tidak bertanda tangan digital. Pilih **More info**, lalu **Run anyway**, bila Anda memercayai sumbernya (repositori ini).
-5. Di jendela pertama akan muncul kode QR. Di ponsel: **WhatsApp → Pengaturan → Perangkat Tertaut → Tautkan Perangkat**, lalu pindai.
+| Artifact | Isi | Cocok untuk |
+| --- | --- | --- |
+| `obrolan-installer-windows-x64` | `Obrolan-Setup-<versi>.exe` (installer) | Pemakaian sehari-hari (disarankan) |
+| `obrolan-windows-x64` | `obrolan.exe` saja | Dicoba tanpa memasang, atau dibawa di flashdisk |
+
+Cara mengunduh: buka tab **Actions** repositori ini, pilih workflow **Windows**, buka run terbaru yang hijau, lalu unduh artifact di bagian **Artifacts** paling bawah (perlu masuk ke akun GitHub; hasilnya berkas `.zip`, ekstrak dulu).
+
+### Memakai installer
+
+1. Jalankan `Obrolan-Setup-<versi>.exe`. Tidak perlu hak administrator: aplikasi dipasang per pengguna di `%LOCALAPPDATA%\Programs\Obrolan`.
+2. Baca halaman peringatan (risiko akun dan lokasi data), centang persetujuan, lalu **Lanjut**. Pintasan di Desktop bersifat opsional; pintasan menu Start selalu dibuat.
+3. Obrolan muncul di **Pengaturan → Aplikasi → Aplikasi terpasang**. Untuk mencopot, pakai di sana (atau `Uninstall.exe` di folder pemasangan). Pencopot menanyakan apakah data (`sesi.db`, `riwayat.db`) ikut dihapus; **bawaannya tidak dihapus**. Sebelum mencopot, sebaiknya buka Obrolan dan pakai **Keluar (logout)** supaya perangkat juga dicabut dari akun WhatsApp Anda.
+4. Memasang ulang versi yang lebih baru di atas yang lama bisa dilakukan; data tidak tersentuh. Bila Obrolan sedang berjalan, tutup dulu lalu pilih **Ulangi** saat diminta.
+
+### Memakai `.exe` saja
+
+Ekstrak `obrolan.exe` ke folder mana pun dan jalankan dengan klik ganda.
+
+### Peringatan Windows SmartScreen
+
+Installer dan `.exe` ini **tidak bertanda tangan digital**, sehingga Windows SmartScreen bisa menampilkan "Windows protected your PC". Pilih **More info**, lalu **Run anyway**, bila Anda memercayai sumbernya (repositori ini).
+
+### Pertama kali dijalankan
+
+Di jendela pertama akan muncul kode QR. Di ponsel: **WhatsApp → Pengaturan → Perangkat Tertaut → Tautkan Perangkat**, lalu pindai.
 
 `.exe` sudah menyertakan runtime C, jadi tidak butuh *Visual C++ Redistributable*. Penggambar grafis memakai wgpu (DirectX 12/Vulkan/OpenGL), sehingga butuh driver grafis yang wajar. Bila jendela gagal terbuka, aplikasi menampilkan kotak pesan berisi penyebabnya.
 
@@ -66,7 +86,7 @@ Jujur soal apa yang sudah dan belum terbukti:
 - `Bot` sungguhan dibangun di atas SQLite dengan hook penyimpanan pesan, dan perangkat baru terdeteksi *belum tertaut*.
 - Pengiriman saat tidak tersambung berakhir `gagal` dan tersimpan, tidak menggantung.
 - Semua layar UI dijalankan tanpa jendela (tema gelap dan terang) dan teks yang digambar diperiksa. Tangkapan layar di atas dari Linux.
-- Workflow Windows membangun rilis dan menjalankan `obrolan.exe --versi` untuk membuktikan `.exe` bisa dimulai.
+- Workflow Windows membangun rilis dan menjalankan `obrolan.exe --versi` untuk membuktikan `.exe` bisa dimulai, lalu membangun installer dan menguji pasang serta copot secara senyap (berkas terpasang, pintasan, entri Aplikasi terpasang, data pengguna tidak ikut terhapus).
 
 **Belum teruji sama sekali:**
 
@@ -102,6 +122,7 @@ Logika dipisah dari UI supaya bisa diuji tanpa jaringan dan tanpa jendela.
 | `backend` | Thread tokio: menjalankan bot, hook penyimpanan, kirim, logout |
 | `events` | Pesan antar thread UI dan backend (channel) |
 | `paths` | Lokasi data dan penghapusan sesi |
+| `installer/` | Skrip installer NSIS (`obrolan.nsi`) dan teks peringatan |
 | `app`, `theme`, `icons`, `qr`, `format` | UI egui, warna dan font, ikon vektor, matriks QR, format waktu |
 
 ## Lisensi
