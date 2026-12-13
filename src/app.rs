@@ -406,6 +406,22 @@ impl ObrolanApp {
                     );
                 }
             }
+            let jejak = diag::jejak_koneksi();
+            if !jejak.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Rincian percobaan terakhir")
+                        .font(theme::font_semibold(13.0))
+                        .color(pal.text),
+                );
+                for baris in jejak {
+                    ui.add(
+                        egui::Label::new(RichText::new(baris).size(12.0).color(pal.text_secondary))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                }
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if primary_button(ui, pal, "Coba lagi").clicked() {

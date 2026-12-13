@@ -84,6 +84,8 @@ Bila layar berhenti di "Menunggu kode QR dari server…", aplikasi belum berhasi
 - **Pengambilan versi WhatsApp Web gagal.** Sebelum menyambung, pustaka membaca versi dari `https://web.whatsapp.com/sw.js` dan di Windows sengaja tidak melanjutkan bila itu gagal. Jaringan yang memblokir `web.whatsapp.com` atau perubahan format situsnya bisa menyebabkannya.
 - **DNS, firewall, atau IPv6 bermasalah.** Coba jaringan lain (mis. hotspot ponsel).
 
+Bagian **Rincian percobaan terakhir** di layar (dan di log) menunjukkan tiap tahap: hasil pencarian DNS, alamat IP yang dicoba (IPv6 dan IPv4 dicoba bergelombang, 250 ms berselang, supaya satu alamat yang menggantung tidak menggagalkan semuanya), kapan TCP tersambung, dan apakah server membalas. Baris "server TIDAK membalas sama sekali" berarti paket kita sampai tetapi jawabannya tidak pernah kembali, biasanya karena firewall, antivirus, atau perangkat jaringan yang menahan sambungan WebSocket/TLS.
+
 Setiap kegagalan ditulis di `%APPDATA%\Obrolan\obrolan.log` dalam baris `Failed to connect: ...`. Setelah gagal, pustaka menunggu makin lama sebelum mencoba lagi (sampai 15 menit); tombol **Coba lagi** memulai ulang dari awal tanpa menunggu. Log tidak berisi isi pesan, tetapi periksa dulu sebelum dibagikan.
 
 ## Status pengujian

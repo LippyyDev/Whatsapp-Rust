@@ -8,6 +8,15 @@ use std::sync::{Mutex, PoisonError};
 use log::{Level, Log, Metadata, Record};
 
 static GALAT_TERAKHIR: Mutex<Option<String>> = Mutex::new(None);
+static JEJAK: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Uji yang menyentuh jejak global harus memegang kunci ini agar tidak saling
+/// menghapus saat berjalan paralel.
+#[cfg(test)]
+pub static KUNCI_UJI: Mutex<()> = Mutex::new(());
+
+/// Jumlah baris jejak yang disimpan (yang terbaru).
+const MAKS_JEJAK: usize = 8;
 
 const MAKS_PANJANG: usize = 300;
 
@@ -100,6 +109,31 @@ pub fn hapus_galat() {
     *GALAT_TERAKHIR
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = None;
+    mulai_jejak();
+}
+
+/// Mengosongkan jejak; dipanggil di awal setiap percobaan menyambung.
+pub fn mulai_jejak() {
+    JEJAK.lock().unwrap_or_else(PoisonError::into_inner).clear();
+}
+
+/// Mencatat satu langkah percobaan menyambung (DNS, TCP, balasan server), ke
+/// log dan ke jejak yang ditampilkan di layar. Hanya berisi alamat server dan
+/// waktu, tidak ada isi pesan.
+pub fn catat_jejak(baris: impl Into<String>) {
+    let baris = baris.into();
+    log::info!(target: "obrolan::net", "{baris}");
+    let mut jejak = JEJAK.lock().unwrap_or_else(PoisonError::into_inner);
+    jejak.push(baris);
+    if jejak.len() > MAKS_JEJAK {
+        let lebih = jejak.len() - MAKS_JEJAK;
+        jejak.drain(..lebih);
+    }
+}
+
+/// Jejak percobaan menyambung terakhir, dari yang lama ke yang baru.
+pub fn jejak_koneksi() -> Vec<String> {
+    JEJAK.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 /// Logger yang meneruskan semuanya ke logger asli, sambil mencatat kegagalan
@@ -170,6 +204,30 @@ mod tests {
         }
         fn log(&self, _: &Record) {}
         fn flush(&self) {}
+    }
+
+    #[test]
+    fn jejak_dibatasi_dan_bisa_dikosongkan() {
+        let _kunci = KUNCI_UJI.lock().unwrap_or_else(PoisonError::into_inner);
+        // Memakai awalan unik karena jejak bersifat global antar uji.
+        mulai_jejak();
+        for i in 0..(MAKS_JEJAK + 4) {
+            catat_jejak(format!("uji-jejak {i}"));
+        }
+        let jejak = jejak_koneksi();
+        let milik_uji: Vec<_> = jejak
+            .iter()
+            .filter(|b| b.starts_with("uji-jejak"))
+            .collect();
+        assert!(milik_uji.len() <= MAKS_JEJAK);
+        assert!(jejak.len() <= MAKS_JEJAK);
+        assert!(
+            jejak
+                .last()
+                .is_some_and(|b| b.ends_with(&format!("{}", MAKS_JEJAK + 3)))
+        );
+        mulai_jejak();
+        assert!(jejak_koneksi().iter().all(|b| !b.starts_with("uji-jejak")));
     }
 
     #[test]

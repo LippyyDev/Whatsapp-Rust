@@ -16,6 +16,7 @@ pub mod events;
 pub mod format;
 pub mod icons;
 pub mod model;
+pub mod net;
 pub mod paths;
 pub mod qr;
 pub mod state;

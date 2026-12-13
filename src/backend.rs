@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinSet;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 use whatsapp_rust::{HookError, InboundDurabilityHook};
 
 use crate::convert::{self, NameOffer};
@@ -442,8 +443,11 @@ async fn build_bot(dirs: &DataDirs, shared: &Arc<Shared>) -> Result<Bot, String>
         .map_err(|e| format!("Gagal membuka database sesi: {e}"))?;
 
     let event_shared = shared.clone();
+    // Penyambung TCP bergelombang + jejak diagnosis (lihat modul `net`).
+    let transport = TokioWebSocketTransportFactory::new().with_dialer(crate::net::DialerCepat);
     Bot::builder()
         .with_backend(backend)
+        .with_transport_factory(transport)
         .with_event_delivery(EventDelivery::Ordered { capacity: 1024 })
         .with_inbound_durability_hook(StoreHook {
             shared: shared.clone(),
