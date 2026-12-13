@@ -1,0 +1,703 @@
+//! Keadaan aplikasi yang tampil di layar, dan aturan perubahannya.
+//! Murni logika: tidak menyentuh UI, jaringan, maupun disk. Hal-hal yang harus
+//! dilakukan di luar (menandai dibaca, memuat ulang) dikembalikan sebagai
+//! [`Effect`] untuk dijalankan pemanggil.
+
+use crate::events::BackendEvent;
+use crate::model::{
+    ChatId, ChatKind, ChatMessage, ChatSummary, MessageStatus, NameBook, display_title,
+    preview_text,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Starting,
+    /// Belum tertaut; `qr` berisi kode yang harus dipindai bila sudah ada.
+    Pairing {
+        qr: Option<String>,
+        expired: bool,
+    },
+    /// Sudah tertaut, sedang menyambung.
+    Connecting,
+    Online,
+    /// Sudah tertaut tetapi koneksi putus; pustaka mencoba menyambung ulang.
+    Offline,
+    Fatal(String),
+}
+
+/// Penyaring daftar chat (chip "Semua / Belum dibaca / Grup").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatFilter {
+    #[default]
+    Semua,
+    BelumDibaca,
+    Grup,
+}
+
+impl ChatFilter {
+    pub fn matches(self, chat: &ChatSummary) -> bool {
+        match self {
+            Self::Semua => true,
+            Self::BelumDibaca => chat.unread > 0,
+            Self::Grup => chat.kind == ChatKind::Group,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenChat {
+    pub id: ChatId,
+    pub kind: ChatKind,
+    pub messages: Vec<ChatMessage>,
+}
+
+/// Pekerjaan susulan yang harus dilakukan pemanggil setelah mengubah state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// Tandai chat ini sudah dibaca di penyimpanan.
+    MarkRead(ChatId),
+    /// Muat ulang daftar chat, nama, dan pesan chat terbuka dari penyimpanan.
+    Reload,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppState {
+    pub phase: Phase,
+    /// Perangkat ini sudah tertaut ke sebuah akun.
+    pub paired: bool,
+    pub chats: Vec<ChatSummary>,
+    pub names: NameBook,
+    pub open: Option<OpenChat>,
+    pub notice: Option<String>,
+    pub history_progress: Option<u32>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            phase: Phase::Starting,
+            paired: false,
+            chats: Vec::new(),
+            names: NameBook::new(),
+            open: None,
+            notice: None,
+            history_progress: None,
+        }
+    }
+
+    /// Mengganti daftar chat dan nama dengan isi penyimpanan. Chat yang sedang
+    /// dibuka tetap terbuka; pesannya diganti bila `open_messages` diberikan.
+    pub fn load_snapshot(
+        &mut self,
+        chats: Vec<ChatSummary>,
+        names: NameBook,
+        open_messages: Option<Vec<ChatMessage>>,
+    ) {
+        self.chats = chats;
+        self.names = names;
+        self.sort_chats();
+        if let Some(open) = self.open.as_mut() {
+            if let Some(messages) = open_messages {
+                open.messages = messages;
+            }
+            let id = open.id.clone();
+            if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
+                chat.unread = 0;
+            }
+        }
+    }
+
+    fn sort_chats(&mut self) {
+        self.chats.sort_by(|a, b| {
+            b.last_timestamp
+                .cmp(&a.last_timestamp)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
+    /// Membuka chat dengan pesan yang sudah dimuat dari penyimpanan.
+    pub fn open_chat(&mut self, id: ChatId, kind: ChatKind, messages: Vec<ChatMessage>) -> Effect {
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
+            chat.unread = 0;
+        }
+        self.open = Some(OpenChat {
+            id: id.clone(),
+            kind,
+            messages,
+        });
+        Effect::MarkRead(id)
+    }
+
+    pub fn close_chat(&mut self) {
+        self.open = None;
+    }
+
+    pub fn title_of(&self, chat_id: &str, kind: ChatKind) -> String {
+        display_title(chat_id, kind, &self.names)
+    }
+
+    /// Daftar chat yang lolos penyaring dan cocok dengan kata kunci (judul atau
+    /// pratinjau, tanpa membedakan huruf besar/kecil). Kata kunci kosong = semua.
+    pub fn filtered_chats(&self, query: &str, filter: ChatFilter) -> Vec<&ChatSummary> {
+        let query = query.trim().to_lowercase();
+        self.chats
+            .iter()
+            .filter(|chat| filter.matches(chat))
+            .filter(|chat| {
+                query.is_empty()
+                    || self
+                        .title_of(&chat.id, chat.kind)
+                        .to_lowercase()
+                        .contains(&query)
+                    || chat.preview.to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    /// Jumlah chat yang punya pesan belum dibaca.
+    pub fn unread_chat_count(&self) -> usize {
+        self.chats.iter().filter(|c| c.unread > 0).count()
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.phase == Phase::Online
+    }
+
+    /// Menerapkan satu kabar dari backend.
+    pub fn apply(&mut self, event: BackendEvent) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match event {
+            BackendEvent::Starting => {
+                self.phase = Phase::Starting;
+            }
+            BackendEvent::Ready { paired } => {
+                self.paired = paired;
+                self.phase = if paired {
+                    Phase::Connecting
+                } else {
+                    Phase::Pairing {
+                        qr: None,
+                        expired: false,
+                    }
+                };
+            }
+            BackendEvent::Qr { code } => {
+                // Server hanya menerbitkan QR untuk perangkat yang belum tertaut,
+                // jadi QR selalu menang atas dugaan sebelumnya.
+                self.paired = false;
+                self.phase = Phase::Pairing {
+                    qr: Some(code),
+                    expired: false,
+                };
+            }
+            BackendEvent::QrExpired => {
+                if matches!(self.phase, Phase::Pairing { .. }) {
+                    self.phase = Phase::Pairing {
+                        qr: None,
+                        expired: true,
+                    };
+                }
+            }
+            BackendEvent::Paired => {
+                self.paired = true;
+                self.phase = Phase::Connecting;
+                self.notice = None;
+            }
+            BackendEvent::Connected => {
+                self.paired = true;
+                self.phase = Phase::Online;
+            }
+            BackendEvent::Disconnected => {
+                if self.paired && !matches!(self.phase, Phase::Fatal(_)) {
+                    self.phase = Phase::Offline;
+                }
+            }
+            BackendEvent::LoggedOut { message } => {
+                *self = Self::new();
+                self.notice = Some(message);
+            }
+            BackendEvent::Message { message, kind } => {
+                self.on_message(message, kind, &mut effects);
+            }
+            BackendEvent::StatusChanged {
+                chat_id,
+                msg_id,
+                status,
+            } => self.on_status(&chat_id, &msg_id, status),
+            BackendEvent::Name { jid, name, source } => {
+                self.names.offer(&jid, &name, source);
+            }
+            BackendEvent::Reload => effects.push(Effect::Reload),
+            BackendEvent::HistoryProgress(percent) => {
+                self.history_progress = if percent >= 100 { None } else { Some(percent) };
+            }
+            BackendEvent::Notice(text) => self.notice = Some(text),
+            BackendEvent::Fatal(text) => self.phase = Phase::Fatal(text),
+        }
+        effects
+    }
+
+    fn on_message(&mut self, message: ChatMessage, kind: ChatKind, effects: &mut Vec<Effect>) {
+        let is_open = self.open.as_ref().is_some_and(|o| o.id == message.chat_id);
+        let unread_delta = u32::from(!message.from_me && !is_open);
+        let preview = preview_text(&message.text, message.from_me);
+
+        match self.chats.iter_mut().find(|c| c.id == message.chat_id) {
+            Some(chat) => {
+                if message.timestamp >= chat.last_timestamp {
+                    chat.last_timestamp = message.timestamp;
+                    chat.preview = preview;
+                }
+                chat.unread += unread_delta;
+            }
+            None => self.chats.push(ChatSummary {
+                id: message.chat_id.clone(),
+                kind,
+                last_timestamp: message.timestamp,
+                preview,
+                unread: unread_delta,
+            }),
+        }
+        self.sort_chats();
+
+        if is_open {
+            if let Some(open) = self.open.as_mut() {
+                insert_sorted(&mut open.messages, message.clone());
+            }
+            if !message.from_me {
+                effects.push(Effect::MarkRead(message.chat_id));
+            }
+        }
+    }
+
+    fn on_status(&mut self, chat_id: &str, msg_id: &str, status: MessageStatus) {
+        if let Some(open) = self.open.as_mut().filter(|o| o.id == chat_id)
+            && let Some(msg) = open
+                .messages
+                .iter_mut()
+                .find(|m| m.from_me && m.id == msg_id)
+        {
+            msg.status = status;
+        }
+    }
+}
+
+/// Memasukkan pesan sesuai urutan waktu; pesan yang sudah ada diabaikan.
+/// Pesan dengan waktu sama diletakkan setelah yang sudah ada.
+fn insert_sorted(messages: &mut Vec<ChatMessage>, message: ChatMessage) {
+    if messages
+        .iter()
+        .any(|m| m.id == message.id && m.sender == message.sender)
+    {
+        return;
+    }
+    let pos = messages.partition_point(|m| m.timestamp <= message.timestamp);
+    messages.insert(pos, message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::NameSource;
+
+    const BUDI: &str = "62811@s.whatsapp.net";
+    const SARI: &str = "62822@s.whatsapp.net";
+    const GRUP: &str = "1203@g.us";
+
+    fn msg(chat: &str, id: &str, ts: i64, text: &str, dari_saya: bool) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            chat_id: chat.into(),
+            sender: if dari_saya { "me".into() } else { chat.into() },
+            sender_name: None,
+            from_me: dari_saya,
+            text: text.into(),
+            timestamp: ts,
+            status: if dari_saya {
+                MessageStatus::Terkirim
+            } else {
+                MessageStatus::Diterima
+            },
+        }
+    }
+
+    fn kind_of(chat: &str) -> ChatKind {
+        ChatKind::from_jid(chat).unwrap()
+    }
+
+    fn masuk(state: &mut AppState, m: ChatMessage) -> Vec<Effect> {
+        let kind = kind_of(&m.chat_id);
+        state.apply(BackendEvent::Message { message: m, kind })
+    }
+
+    #[test]
+    fn alur_fase_perangkat_baru_sampai_online() {
+        let mut s = AppState::new();
+        assert_eq!(s.phase, Phase::Starting);
+        s.apply(BackendEvent::Ready { paired: false });
+        assert_eq!(
+            s.phase,
+            Phase::Pairing {
+                qr: None,
+                expired: false
+            }
+        );
+        s.apply(BackendEvent::Qr {
+            code: "kode-1".into(),
+        });
+        assert_eq!(
+            s.phase,
+            Phase::Pairing {
+                qr: Some("kode-1".into()),
+                expired: false
+            }
+        );
+        s.apply(BackendEvent::Qr {
+            code: "kode-2".into(),
+        });
+        assert!(matches!(&s.phase, Phase::Pairing { qr: Some(c), .. } if c == "kode-2"));
+        assert!(!s.paired);
+        s.apply(BackendEvent::Paired);
+        assert!(s.paired);
+        assert_eq!(s.phase, Phase::Connecting);
+        s.apply(BackendEvent::Connected);
+        assert_eq!(s.phase, Phase::Online);
+        assert!(s.can_send());
+    }
+
+    #[test]
+    fn sesi_tersimpan_langsung_menyambung_tanpa_qr() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::Ready { paired: true });
+        assert!(s.paired);
+        assert_eq!(s.phase, Phase::Connecting);
+        assert!(!s.can_send());
+    }
+
+    #[test]
+    fn qr_dari_server_membuktikan_belum_tertaut_walau_dugaan_awal_salah() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::Ready { paired: true });
+        s.apply(BackendEvent::Qr { code: "x".into() });
+        assert!(!s.paired);
+        assert!(matches!(&s.phase, Phase::Pairing { qr: Some(c), .. } if c == "x"));
+    }
+
+    #[test]
+    fn qr_kedaluwarsa_hanya_berlaku_saat_menautkan() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::Ready { paired: false });
+        s.apply(BackendEvent::Qr { code: "x".into() });
+        s.apply(BackendEvent::QrExpired);
+        assert_eq!(
+            s.phase,
+            Phase::Pairing {
+                qr: None,
+                expired: true
+            }
+        );
+        let mut online = AppState::new();
+        online.apply(BackendEvent::Ready { paired: true });
+        online.apply(BackendEvent::Connected);
+        online.apply(BackendEvent::QrExpired);
+        assert_eq!(online.phase, Phase::Online);
+    }
+
+    #[test]
+    fn koneksi_putus_dan_pulih() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::Ready { paired: true });
+        s.apply(BackendEvent::Connected);
+        s.apply(BackendEvent::Disconnected);
+        assert_eq!(s.phase, Phase::Offline);
+        assert!(!s.can_send());
+        s.apply(BackendEvent::Connected);
+        assert_eq!(s.phase, Phase::Online);
+    }
+
+    #[test]
+    fn putus_sebelum_tertaut_tidak_mengubah_fase_penautan() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::Ready { paired: false });
+        s.apply(BackendEvent::Disconnected);
+        assert!(matches!(s.phase, Phase::Pairing { .. }));
+    }
+
+    #[test]
+    fn galat_fatal_tidak_ditimpa_oleh_putus_koneksi() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::Ready { paired: true });
+        s.apply(BackendEvent::Fatal("rusak".into()));
+        s.apply(BackendEvent::Disconnected);
+        assert_eq!(s.phase, Phase::Fatal("rusak".into()));
+    }
+
+    #[test]
+    fn logout_mengosongkan_semuanya_dan_menyisakan_pesan() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::Ready { paired: true });
+        masuk(&mut s, msg(BUDI, "a", 10, "halo", false));
+        s.apply(BackendEvent::Name {
+            jid: BUDI.into(),
+            name: "Budi".into(),
+            source: NameSource::Resmi,
+        });
+        s.apply(BackendEvent::LoggedOut {
+            message: "Anda sudah keluar".into(),
+        });
+        assert!(!s.paired);
+        assert!(s.chats.is_empty());
+        assert!(s.names.is_empty());
+        assert!(s.open.is_none());
+        assert_eq!(s.phase, Phase::Starting);
+        assert_eq!(s.notice.as_deref(), Some("Anda sudah keluar"));
+    }
+
+    #[test]
+    fn pesan_masuk_membuat_chat_dan_menambah_belum_dibaca() {
+        let mut s = AppState::new();
+        let efek = masuk(&mut s, msg(BUDI, "a", 10, "halo", false));
+        assert!(efek.is_empty());
+        assert_eq!(s.chats.len(), 1);
+        assert_eq!(s.chats[0].unread, 1);
+        assert_eq!(s.chats[0].preview, "halo");
+        masuk(&mut s, msg(BUDI, "b", 11, "apa kabar", false));
+        assert_eq!(s.chats[0].unread, 2);
+        assert_eq!(s.chats[0].preview, "apa kabar");
+    }
+
+    #[test]
+    fn pesan_sendiri_tidak_menambah_belum_dibaca() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "a", 10, "halo", true));
+        assert_eq!(s.chats[0].unread, 0);
+        assert_eq!(s.chats[0].preview, "Anda: halo");
+    }
+
+    #[test]
+    fn chat_urut_dari_aktivitas_terbaru() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "a", 10, "lama", false));
+        masuk(&mut s, msg(SARI, "b", 20, "tengah", false));
+        masuk(&mut s, msg(GRUP, "c", 30, "baru", false));
+        let urutan: Vec<_> = s.chats.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(urutan, [GRUP, SARI, BUDI]);
+        masuk(&mut s, msg(BUDI, "d", 40, "naik", false));
+        assert_eq!(s.chats[0].id, BUDI);
+    }
+
+    #[test]
+    fn pesan_lama_tidak_mengubah_pratinjau() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "b", 50, "baru", false));
+        masuk(&mut s, msg(BUDI, "a", 10, "lama", false));
+        assert_eq!(s.chats[0].preview, "baru");
+        assert_eq!(s.chats[0].last_timestamp, 50);
+        assert_eq!(s.chats[0].unread, 2);
+    }
+
+    #[test]
+    fn membuka_chat_menghapus_belum_dibaca_dan_meminta_tandai_dibaca() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "a", 10, "halo", false));
+        let efek = s.open_chat(
+            BUDI.into(),
+            ChatKind::Direct,
+            vec![msg(BUDI, "a", 10, "halo", false)],
+        );
+        assert_eq!(efek, Effect::MarkRead(BUDI.into()));
+        assert_eq!(s.chats[0].unread, 0);
+        assert_eq!(s.open.as_ref().unwrap().messages.len(), 1);
+    }
+
+    #[test]
+    fn pesan_masuk_di_chat_terbuka_langsung_tampil_dan_dibaca() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "a", 10, "halo", false));
+        s.open_chat(
+            BUDI.into(),
+            ChatKind::Direct,
+            vec![msg(BUDI, "a", 10, "halo", false)],
+        );
+        let efek = masuk(&mut s, msg(BUDI, "b", 11, "baru masuk", false));
+        assert_eq!(efek, vec![Effect::MarkRead(BUDI.into())]);
+        assert_eq!(s.chats[0].unread, 0);
+        let teks: Vec<_> = s
+            .open
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .map(|m| m.text.clone())
+            .collect();
+        assert_eq!(teks, ["halo", "baru masuk"]);
+    }
+
+    #[test]
+    fn pesan_di_chat_lain_tidak_masuk_ke_chat_terbuka() {
+        let mut s = AppState::new();
+        s.open_chat(BUDI.into(), ChatKind::Direct, vec![]);
+        masuk(&mut s, msg(SARI, "a", 10, "untuk Sari", false));
+        assert!(s.open.as_ref().unwrap().messages.is_empty());
+        assert_eq!(s.chats.iter().find(|c| c.id == SARI).unwrap().unread, 1);
+    }
+
+    #[test]
+    fn pesan_ganda_tidak_muncul_dua_kali() {
+        let mut s = AppState::new();
+        s.open_chat(BUDI.into(), ChatKind::Direct, vec![]);
+        masuk(&mut s, msg(BUDI, "a", 10, "halo", false));
+        masuk(&mut s, msg(BUDI, "a", 10, "halo", false));
+        assert_eq!(s.open.as_ref().unwrap().messages.len(), 1);
+    }
+
+    #[test]
+    fn pesan_datang_tidak_berurutan_disisipkan_sesuai_waktu() {
+        let mut s = AppState::new();
+        s.open_chat(BUDI.into(), ChatKind::Direct, vec![]);
+        masuk(&mut s, msg(BUDI, "b", 20, "kedua", false));
+        masuk(&mut s, msg(BUDI, "a", 10, "pertama", false));
+        masuk(&mut s, msg(BUDI, "c", 20, "ketiga", false));
+        let teks: Vec<_> = s
+            .open
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .map(|m| m.text.clone())
+            .collect();
+        assert_eq!(teks, ["pertama", "kedua", "ketiga"]);
+    }
+
+    #[test]
+    fn status_pesan_keluar_diperbarui_di_chat_terbuka() {
+        let mut s = AppState::new();
+        s.open_chat(BUDI.into(), ChatKind::Direct, vec![]);
+        let mut kirim = msg(BUDI, "k1", 10, "halo", true);
+        kirim.status = MessageStatus::Mengirim;
+        masuk(&mut s, kirim);
+        s.apply(BackendEvent::StatusChanged {
+            chat_id: BUDI.into(),
+            msg_id: "k1".into(),
+            status: MessageStatus::Terkirim,
+        });
+        assert_eq!(
+            s.open.as_ref().unwrap().messages[0].status,
+            MessageStatus::Terkirim
+        );
+        s.apply(BackendEvent::StatusChanged {
+            chat_id: BUDI.into(),
+            msg_id: "tidak-ada".into(),
+            status: MessageStatus::Gagal,
+        });
+        assert_eq!(
+            s.open.as_ref().unwrap().messages[0].status,
+            MessageStatus::Terkirim
+        );
+    }
+
+    #[test]
+    fn nama_baru_mengubah_judul_chat() {
+        let mut s = AppState::new();
+        assert_eq!(s.title_of(BUDI, ChatKind::Direct), "+62811");
+        s.apply(BackendEvent::Name {
+            jid: BUDI.into(),
+            name: "Budi".into(),
+            source: NameSource::Resmi,
+        });
+        assert_eq!(s.title_of(BUDI, ChatKind::Direct), "Budi");
+    }
+
+    #[test]
+    fn muat_ulang_diteruskan_sebagai_efek_dan_snapshot_menjaga_chat_terbuka() {
+        let mut s = AppState::new();
+        assert_eq!(s.apply(BackendEvent::Reload), vec![Effect::Reload]);
+        s.open_chat(
+            BUDI.into(),
+            ChatKind::Direct,
+            vec![msg(BUDI, "a", 1, "lama", false)],
+        );
+        let chats = vec![ChatSummary {
+            id: BUDI.into(),
+            kind: ChatKind::Direct,
+            last_timestamp: 5,
+            preview: "x".into(),
+            unread: 3,
+        }];
+        s.load_snapshot(
+            chats,
+            NameBook::new(),
+            Some(vec![
+                msg(BUDI, "a", 1, "lama", false),
+                msg(BUDI, "b", 5, "x", false),
+            ]),
+        );
+        assert_eq!(
+            s.chats[0].unread, 0,
+            "chat yang sedang dibuka dianggap dibaca"
+        );
+        assert_eq!(s.open.as_ref().unwrap().messages.len(), 2);
+    }
+
+    #[test]
+    fn kemajuan_riwayat_hilang_saat_selesai() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::HistoryProgress(40));
+        assert_eq!(s.history_progress, Some(40));
+        s.apply(BackendEvent::HistoryProgress(100));
+        assert_eq!(s.history_progress, None);
+    }
+
+    #[test]
+    fn pencarian_chat_by_nama_atau_pratinjau_tanpa_beda_huruf() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "a", 10, "Rapat besok jam 9", false));
+        masuk(&mut s, msg(SARI, "b", 20, "oke siap", false));
+        s.apply(BackendEvent::Name {
+            jid: SARI.into(),
+            name: "Sari Dewi".into(),
+            source: NameSource::Resmi,
+        });
+        assert_eq!(s.filtered_chats("", ChatFilter::Semua).len(), 2);
+        assert_eq!(s.filtered_chats("SARI", ChatFilter::Semua)[0].id, SARI);
+        assert_eq!(s.filtered_chats("rapat", ChatFilter::Semua)[0].id, BUDI);
+        assert_eq!(s.filtered_chats("62811", ChatFilter::Semua)[0].id, BUDI);
+        assert!(s.filtered_chats("tidak ada", ChatFilter::Semua).is_empty());
+    }
+
+    #[test]
+    fn penyaring_belum_dibaca_dan_grup() {
+        let mut s = AppState::new();
+        masuk(&mut s, msg(BUDI, "a", 10, "halo", false));
+        masuk(&mut s, msg(SARI, "b", 20, "oke", true));
+        masuk(&mut s, msg(GRUP, "c", 30, "rapat", false));
+        let ids = |f| -> Vec<String> {
+            s.filtered_chats("", f)
+                .iter()
+                .map(|c| c.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(ChatFilter::Semua).len(), 3);
+        assert_eq!(ids(ChatFilter::BelumDibaca), [GRUP, BUDI]);
+        assert_eq!(ids(ChatFilter::Grup), [GRUP]);
+        assert_eq!(s.unread_chat_count(), 2);
+        // Penyaring dan kata kunci berlaku bersamaan.
+        assert_eq!(s.filtered_chats("halo", ChatFilter::Grup).len(), 0);
+        assert_eq!(s.filtered_chats("halo", ChatFilter::BelumDibaca).len(), 1);
+    }
+
+    #[test]
+    fn notice_dan_fatal_disimpan() {
+        let mut s = AppState::new();
+        s.apply(BackendEvent::Notice("hai".into()));
+        assert_eq!(s.notice.as_deref(), Some("hai"));
+        s.apply(BackendEvent::Fatal("mati".into()));
+        assert_eq!(s.phase, Phase::Fatal("mati".into()));
+    }
+}

@@ -1,0 +1,65 @@
+name: Windows
+
+# Membuktikan bahwa aplikasi (dan pustaka whatsapp-rust yang dipakainya) bisa
+# dibangun dan diuji di Windows, lalu mengunggah .exe sebagai artifact.
+# CI ini tidak menyambung ke WhatsApp dan tidak membuka jendela.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    # Untuk pull request dari branch di repo ini, hasil sudah ada dari event push;
+    # lewati agar tidak membangun dua kali. Pull request dari fork tetap berjalan.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pasang Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Versi toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Uji (cargo test)
+        run: cargo test --locked --all-targets
+
+      - name: Bangun rilis (cargo build --release)
+        run: cargo build --release --locked
+
+      - name: Periksa .exe bisa dimulai (tanpa jendela, tanpa jaringan)
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path target\release\obrolan.exe
+          $proses = Start-Process -FilePath $exe -ArgumentList '--versi' -Wait -PassThru
+          if ($proses.ExitCode -ne 0) { throw "obrolan.exe keluar dengan kode $($proses.ExitCode)" }
+          $ukuran = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          "obrolan.exe berjalan. Ukuran: $ukuran MB"
+
+      - name: Unggah obrolan.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: obrolan-windows-x64
+          path: target/release/obrolan.exe
+          if-no-files-found: error
+          retention-days: 30

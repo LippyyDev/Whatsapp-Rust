@@ -1,0 +1,70 @@
+//! Pesan yang dipertukarkan antara thread UI dan thread backend.
+//! Tipe-tipe ini sengaja tidak memuat tipe dari pustaka WhatsApp.
+
+use crate::model::{ChatId, ChatKind, ChatMessage, MessageStatus, NameSource};
+
+/// Perintah dari UI ke backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    SendText {
+        chat_id: ChatId,
+        text: String,
+    },
+    /// Cabut perangkat dari akun, hapus sesi dan riwayat lokal, mulai dari awal.
+    Logout,
+    /// Mulai ulang sesi tanpa menghapus apa pun (mis. setelah QR kedaluwarsa).
+    Restart,
+    /// Tutup dengan rapi.
+    Quit,
+}
+
+/// Kabar dari backend ke UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendEvent {
+    /// Backend mulai menyiapkan sesi.
+    Starting,
+    /// Bot siap. `paired` benar bila perangkat ini sudah tertaut sebelumnya.
+    Ready {
+        paired: bool,
+    },
+    /// Kode QR baru untuk dipindai.
+    Qr {
+        code: String,
+    },
+    /// Semua kode QR sudah habis masa berlakunya tanpa dipindai.
+    QrExpired,
+    /// Penautan berhasil.
+    Paired,
+    Connected,
+    Disconnected,
+    /// Sesi berakhir (logout dari aplikasi, atau perangkat dicabut dari ponsel).
+    /// Data lokal sudah dihapus oleh backend.
+    LoggedOut {
+        message: String,
+    },
+    /// Satu pesan baru sudah tersimpan.
+    Message {
+        message: ChatMessage,
+        kind: ChatKind,
+    },
+    StatusChanged {
+        chat_id: ChatId,
+        msg_id: String,
+        status: MessageStatus,
+    },
+    /// Sebuah nama baru diketahui.
+    Name {
+        jid: String,
+        name: String,
+        source: NameSource,
+    },
+    /// Banyak data berubah sekaligus di penyimpanan (riwayat, daftar grup);
+    /// UI sebaiknya memuat ulang dari penyimpanan.
+    Reload,
+    /// Kemajuan sinkronisasi riwayat, 0 sampai 100.
+    HistoryProgress(u32),
+    /// Informasi atau galat ringan untuk ditampilkan ke pengguna.
+    Notice(String),
+    /// Galat yang menghentikan sesi; butuh `Restart` atau `Quit`.
+    Fatal(String),
+}

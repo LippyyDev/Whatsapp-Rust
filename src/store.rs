@@ -1,0 +1,597 @@
+//! Penyimpanan lokal (SQLite) untuk chat, pesan, dan nama kontak.
+//!
+//! Ini database terpisah dari database sesi milik pustaka WhatsApp. Isinya
+//! teks pesan **tanpa enkripsi** di disk, jadi perlakukan seperti data pribadi.
+
+use std::fmt;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::model::{
+    ChatKind, ChatMessage, ChatSummary, MessageStatus, NameBook, NameSource, preview_text,
+    should_replace_name,
+};
+
+const VERSI_SKEMA: i64 = 1;
+
+#[derive(Debug)]
+pub enum StoreError {
+    Sql(rusqlite::Error),
+    /// Database dibuat oleh versi aplikasi yang lebih baru.
+    VersiTerlaluBaru(i64),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sql(e) => write!(f, "kesalahan database: {e}"),
+            Self::VersiTerlaluBaru(v) => write!(
+                f,
+                "database riwayat dibuat oleh versi aplikasi yang lebih baru (skema {v})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sql(e) => Some(e),
+            Self::VersiTerlaluBaru(_) => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sql(e)
+    }
+}
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+/// Penyimpanan yang dipakai bersama thread UI dan thread backend.
+pub type SharedStore = Arc<Mutex<Store>>;
+
+/// Mengunci penyimpanan. Bila thread lain sempat panik saat memegang kunci,
+/// datanya tetap dipakai: transaksi SQLite sudah menjaga konsistensinya.
+pub fn lock_store(store: &SharedStore) -> MutexGuard<'_, Store> {
+    store.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Satu pesan yang akan disimpan.
+#[derive(Debug, Clone)]
+pub struct NewMessage {
+    pub message: ChatMessage,
+    pub kind: ChatKind,
+    /// `true` bila pesan dianggap sudah dibaca (riwayat lama, pesan sendiri).
+    pub read: bool,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> StoreResult<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> StoreResult<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> StoreResult<Self> {
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let versi: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if versi > VERSI_SKEMA {
+            return Err(StoreError::VersiTerlaluBaru(versi));
+        }
+        if versi < 1 {
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE IF NOT EXISTS chats(
+                     id TEXT PRIMARY KEY,
+                     kind INTEGER NOT NULL,
+                     last_ts INTEGER NOT NULL DEFAULT 0,
+                     preview TEXT NOT NULL DEFAULT ''
+                 );
+                 CREATE TABLE IF NOT EXISTS messages(
+                     chat_id TEXT NOT NULL,
+                     msg_id TEXT NOT NULL,
+                     sender TEXT NOT NULL,
+                     sender_name TEXT,
+                     from_me INTEGER NOT NULL,
+                     body TEXT NOT NULL,
+                     ts INTEGER NOT NULL,
+                     status INTEGER NOT NULL,
+                     is_read INTEGER NOT NULL DEFAULT 1,
+                     UNIQUE(chat_id, sender, msg_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, ts);
+                 CREATE TABLE IF NOT EXISTS names(
+                     jid TEXT PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     rank INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 1;
+                 COMMIT;",
+            )?;
+        }
+        Ok(Self { conn })
+    }
+
+    /// Menyimpan satu batch pesan secara atomik (semua atau tidak sama sekali),
+    /// dan idempoten: pesan yang sudah ada (kunci chat + pengirim + id) dilewati.
+    /// Hasilnya sejajar dengan `items`: `true` berarti pesan itu baru disimpan.
+    pub fn insert_batch(&mut self, items: &[NewMessage]) -> StoreResult<Vec<bool>> {
+        let tx = self.conn.transaction()?;
+        let mut baru = Vec::with_capacity(items.len());
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO messages
+                    (chat_id, msg_id, sender, sender_name, from_me, body, ts, status, is_read)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            let mut chat = tx.prepare_cached(
+                "INSERT INTO chats(id, kind, last_ts, preview) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                     last_ts = CASE WHEN excluded.last_ts >= chats.last_ts
+                                    THEN excluded.last_ts ELSE chats.last_ts END,
+                     preview = CASE WHEN excluded.last_ts >= chats.last_ts
+                                    THEN excluded.preview ELSE chats.preview END",
+            )?;
+            for item in items {
+                let m = &item.message;
+                let n = insert.execute(params![
+                    m.chat_id,
+                    m.id,
+                    m.sender,
+                    m.sender_name,
+                    m.from_me,
+                    m.text,
+                    m.timestamp,
+                    m.status.code(),
+                    item.read,
+                ])?;
+                if n == 1 {
+                    chat.execute(params![
+                        m.chat_id,
+                        item.kind.code(),
+                        m.timestamp,
+                        preview_text(&m.text, m.from_me),
+                    ])?;
+                }
+                baru.push(n == 1);
+            }
+        }
+        tx.commit()?;
+        Ok(baru)
+    }
+
+    pub fn insert_message(&mut self, item: &NewMessage) -> StoreResult<bool> {
+        Ok(self.insert_batch(std::slice::from_ref(item))?[0])
+    }
+
+    /// Mengubah status pesan keluar. `true` bila ada baris yang berubah.
+    pub fn set_status(
+        &self,
+        chat_id: &str,
+        msg_id: &str,
+        status: MessageStatus,
+    ) -> StoreResult<bool> {
+        let n = self.conn.execute(
+            "UPDATE messages SET status = ?3
+             WHERE chat_id = ?1 AND msg_id = ?2 AND from_me = 1",
+            params![chat_id, msg_id, status.code()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Pesan keluar yang masih berstatus "mengirim" saat aplikasi dibuka lagi
+    /// tidak akan pernah selesai (prosesnya sudah mati); tandai sebagai gagal.
+    pub fn fail_stuck_sending(&self) -> StoreResult<usize> {
+        Ok(self.conn.execute(
+            "UPDATE messages SET status = ?1 WHERE status = ?2",
+            params![MessageStatus::Gagal.code(), MessageStatus::Mengirim.code()],
+        )?)
+    }
+
+    /// Mendaftarkan chat tanpa pesan (mis. grup yang diikuti). `true` bila baru.
+    pub fn ensure_chat(&self, id: &str, kind: ChatKind) -> StoreResult<bool> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO chats(id, kind) VALUES (?1, ?2)",
+            params![id, kind.code()],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Daftar chat, yang terbaru di atas, lengkap dengan jumlah belum dibaca.
+    pub fn load_chats(&self) -> StoreResult<Vec<ChatSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.kind, c.last_ts, c.preview,
+                    (SELECT COUNT(*) FROM messages m
+                      WHERE m.chat_id = c.id AND m.is_read = 0 AND m.from_me = 0)
+             FROM chats c
+             ORDER BY c.last_ts DESC, c.id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ChatSummary {
+                id: r.get(0)?,
+                kind: ChatKind::from_code(r.get(1)?),
+                last_timestamp: r.get(2)?,
+                preview: r.get(3)?,
+                unread: r.get::<_, i64>(4)?.max(0) as u32,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// `limit` pesan terakhir sebuah chat, urut dari yang terlama.
+    pub fn load_messages(&self, chat_id: &str, limit: usize) -> StoreResult<Vec<ChatMessage>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT msg_id, sender, sender_name, from_me, body, ts, status
+             FROM messages WHERE chat_id = ?1
+             ORDER BY ts DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![chat_id, limit as i64], |r| {
+            Ok(ChatMessage {
+                id: r.get(0)?,
+                chat_id: chat_id.to_owned(),
+                sender: r.get(1)?,
+                sender_name: r.get(2)?,
+                from_me: r.get(3)?,
+                text: r.get(4)?,
+                timestamp: r.get(5)?,
+                status: MessageStatus::from_code(r.get(6)?),
+            })
+        })?;
+        let mut out = rows.collect::<Result<Vec<_>, _>>()?;
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Menandai semua pesan masuk sebuah chat sebagai sudah dibaca.
+    pub fn mark_read(&self, chat_id: &str) -> StoreResult<usize> {
+        Ok(self.conn.execute(
+            "UPDATE messages SET is_read = 1 WHERE chat_id = ?1 AND is_read = 0",
+            params![chat_id],
+        )?)
+    }
+
+    /// Menyimpan nama sesuai aturan prioritas. `true` bila tersimpan/berubah.
+    pub fn offer_name(&self, jid: &str, name: &str, source: NameSource) -> StoreResult<bool> {
+        let name = name.trim();
+        if jid.is_empty() {
+            return Ok(false);
+        }
+        let lama: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT name, rank FROM names WHERE jid = ?1",
+                params![jid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let lama_ref = lama
+            .as_ref()
+            .map(|(n, rank)| (n.as_str(), NameSource::from_code(*rank)));
+        if !should_replace_name(lama_ref, name, source) {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "INSERT INTO names(jid, name, rank) VALUES (?1, ?2, ?3)
+             ON CONFLICT(jid) DO UPDATE SET name = excluded.name, rank = excluded.rank",
+            params![jid, name, source.code()],
+        )?;
+        Ok(true)
+    }
+
+    pub fn load_names(&self) -> StoreResult<NameBook> {
+        let mut stmt = self.conn.prepare("SELECT jid, name, rank FROM names")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                NameSource::from_code(r.get(2)?),
+            ))
+        })?;
+        let mut book = NameBook::new();
+        for row in rows {
+            let (jid, name, source) = row?;
+            book.offer(&jid, &name, source);
+        }
+        Ok(book)
+    }
+
+    pub fn message_count(&self) -> StoreResult<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?)
+    }
+
+    /// Menghapus seluruh riwayat lokal (dipakai saat logout) dan memadatkan
+    /// berkas supaya isi lamanya tidak tersisa di disk.
+    pub fn clear_all(&mut self) -> StoreResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute_batch("DELETE FROM messages; DELETE FROM chats; DELETE FROM names;")?;
+        tx.commit()?;
+        self.conn.execute_batch("VACUUM;")?;
+        // Hasil PRAGMA ini berupa baris, jadi jangan lewat execute_batch yang ketat.
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+
+    fn pesan(chat: &str, id: &str, ts: i64, text: &str, dari_saya: bool) -> NewMessage {
+        NewMessage {
+            message: ChatMessage {
+                id: id.into(),
+                chat_id: chat.into(),
+                sender: if dari_saya { "me".into() } else { chat.into() },
+                sender_name: None,
+                from_me: dari_saya,
+                text: text.into(),
+                timestamp: ts,
+                status: if dari_saya {
+                    MessageStatus::Terkirim
+                } else {
+                    MessageStatus::Diterima
+                },
+            },
+            kind: ChatKind::from_jid(chat).unwrap(),
+            read: dari_saya,
+        }
+    }
+
+    const BUDI: &str = "62811@s.whatsapp.net";
+    const GRUP: &str = "1203@g.us";
+
+    #[test]
+    fn menyimpan_dan_memuat_pesan_berurutan() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "b", 20, "kedua", false))
+            .unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "pertama", false))
+            .unwrap();
+        s.insert_message(&pesan(BUDI, "c", 30, "ketiga", true))
+            .unwrap();
+        let pesan_chat = s.load_messages(BUDI, 100).unwrap();
+        let teks: Vec<_> = pesan_chat.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(teks, ["pertama", "kedua", "ketiga"]);
+    }
+
+    #[test]
+    fn batas_memuat_mengambil_pesan_terakhir() {
+        let mut s = Store::open_in_memory().unwrap();
+        for i in 0..10 {
+            s.insert_message(&pesan(BUDI, &format!("m{i}"), i, &format!("t{i}"), false))
+                .unwrap();
+        }
+        let hasil = s.load_messages(BUDI, 3).unwrap();
+        let teks: Vec<_> = hasil.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(teks, ["t7", "t8", "t9"]);
+    }
+
+    #[test]
+    fn penyimpanan_idempoten() {
+        let mut s = Store::open_in_memory().unwrap();
+        let item = pesan(BUDI, "a", 10, "halo", false);
+        assert!(s.insert_message(&item).unwrap());
+        assert!(!s.insert_message(&item).unwrap());
+        assert_eq!(s.message_count().unwrap(), 1);
+        assert_eq!(s.load_chats().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn id_sama_dari_pengirim_berbeda_di_grup_keduanya_tersimpan() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut a = pesan(GRUP, "x", 10, "dari A", false);
+        a.message.sender = "62811@s.whatsapp.net".into();
+        let mut b = pesan(GRUP, "x", 11, "dari B", false);
+        b.message.sender = "62822@s.whatsapp.net".into();
+        assert_eq!(s.insert_batch(&[a, b]).unwrap(), vec![true, true]);
+        assert_eq!(s.message_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn hasil_batch_menandai_mana_yang_baru() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = pesan(BUDI, "a", 10, "satu", false);
+        s.insert_message(&a).unwrap();
+        let b = pesan(BUDI, "b", 11, "dua", false);
+        assert_eq!(s.insert_batch(&[a, b]).unwrap(), vec![false, true]);
+    }
+
+    #[test]
+    fn pratinjau_mengikuti_pesan_terbaru_bukan_urutan_masuk() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "b", 50, "baru", false))
+            .unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "lama", false))
+            .unwrap();
+        let chat = &s.load_chats().unwrap()[0];
+        assert_eq!(chat.preview, "baru");
+        assert_eq!(chat.last_timestamp, 50);
+    }
+
+    #[test]
+    fn pratinjau_pesan_sendiri_diberi_awalan() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "halo", true))
+            .unwrap();
+        assert_eq!(s.load_chats().unwrap()[0].preview, "Anda: halo");
+    }
+
+    #[test]
+    fn daftar_chat_urut_terbaru_dan_hitung_belum_dibaca() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "lama", false))
+            .unwrap();
+        s.insert_message(&pesan(GRUP, "g1", 99, "grup 1", false))
+            .unwrap();
+        s.insert_message(&pesan(GRUP, "g2", 100, "grup 2", false))
+            .unwrap();
+        s.insert_message(&pesan(GRUP, "g3", 101, "saya", true))
+            .unwrap();
+        let chats = s.load_chats().unwrap();
+        assert_eq!(chats[0].id, GRUP);
+        assert_eq!(chats[0].unread, 2, "pesan sendiri tidak dihitung");
+        assert_eq!(chats[1].id, BUDI);
+        assert_eq!(chats[1].unread, 1);
+        s.mark_read(GRUP).unwrap();
+        assert_eq!(s.load_chats().unwrap()[0].unread, 0);
+        assert_eq!(s.load_chats().unwrap()[1].unread, 1, "chat lain tidak ikut");
+    }
+
+    #[test]
+    fn pesan_riwayat_yang_ditandai_dibaca_tidak_menambah_belum_dibaca() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut item = pesan(BUDI, "a", 10, "dulu", false);
+        item.read = true;
+        s.insert_message(&item).unwrap();
+        assert_eq!(s.load_chats().unwrap()[0].unread, 0);
+    }
+
+    #[test]
+    fn status_pesan_keluar_bisa_diubah() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut item = pesan(BUDI, "a", 10, "halo", true);
+        item.message.status = MessageStatus::Mengirim;
+        s.insert_message(&item).unwrap();
+        assert!(s.set_status(BUDI, "a", MessageStatus::Terkirim).unwrap());
+        assert_eq!(
+            s.load_messages(BUDI, 10).unwrap()[0].status,
+            MessageStatus::Terkirim
+        );
+        assert!(
+            !s.set_status(BUDI, "tidak-ada", MessageStatus::Gagal)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn status_hanya_berlaku_untuk_pesan_sendiri() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "masuk", false))
+            .unwrap();
+        assert!(!s.set_status(BUDI, "a", MessageStatus::Gagal).unwrap());
+    }
+
+    #[test]
+    fn pesan_yang_macet_mengirim_ditandai_gagal() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut item = pesan(BUDI, "a", 10, "halo", true);
+        item.message.status = MessageStatus::Mengirim;
+        s.insert_message(&item).unwrap();
+        assert_eq!(s.fail_stuck_sending().unwrap(), 1);
+        assert_eq!(
+            s.load_messages(BUDI, 10).unwrap()[0].status,
+            MessageStatus::Gagal
+        );
+        assert_eq!(s.fail_stuck_sending().unwrap(), 0);
+    }
+
+    #[test]
+    fn chat_tanpa_pesan_bisa_didaftarkan_dan_tidak_menimpa() {
+        let mut s = Store::open_in_memory().unwrap();
+        assert!(s.ensure_chat(GRUP, ChatKind::Group).unwrap());
+        assert!(!s.ensure_chat(GRUP, ChatKind::Group).unwrap());
+        let chat = &s.load_chats().unwrap()[0];
+        assert_eq!((chat.last_timestamp, chat.preview.as_str()), (0, ""));
+        s.insert_message(&pesan(GRUP, "g", 7, "halo grup", false))
+            .unwrap();
+        s.ensure_chat(GRUP, ChatKind::Group).unwrap();
+        assert_eq!(s.load_chats().unwrap()[0].preview, "halo grup");
+    }
+
+    #[test]
+    fn nama_mengikuti_aturan_prioritas_di_database() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.offer_name(BUDI, "bud", NameSource::PushName).unwrap());
+        assert!(
+            s.offer_name(BUDI, "Budi Santoso", NameSource::Resmi)
+                .unwrap()
+        );
+        assert!(
+            !s.offer_name(BUDI, "bud lagi", NameSource::PushName)
+                .unwrap()
+        );
+        assert!(!s.offer_name(BUDI, "  ", NameSource::Resmi).unwrap());
+        let buku = s.load_names().unwrap();
+        assert_eq!(buku.get(BUDI), Some("Budi Santoso"));
+        assert_eq!(buku.len(), 1);
+    }
+
+    #[test]
+    fn hapus_semua_mengosongkan_semuanya() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "rahasia", false))
+            .unwrap();
+        s.offer_name(BUDI, "Budi", NameSource::Resmi).unwrap();
+        s.clear_all().unwrap();
+        assert_eq!(s.message_count().unwrap(), 0);
+        assert!(s.load_chats().unwrap().is_empty());
+        assert!(s.load_names().unwrap().is_empty());
+        // Tetap bisa dipakai setelah dihapus.
+        assert!(
+            s.insert_message(&pesan(BUDI, "a", 10, "baru", false))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn data_bertahan_setelah_ditutup_dan_dibuka_lagi() {
+        let dir = TempDir::new("store-bertahan");
+        let path = dir.path().join("riwayat.db");
+        {
+            let mut s = Store::open(&path).unwrap();
+            s.insert_message(&pesan(BUDI, "a", 10, "tersimpan", false))
+                .unwrap();
+            s.offer_name(BUDI, "Budi", NameSource::Resmi).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let hasil = s.load_messages(BUDI, 10).unwrap();
+        assert_eq!(hasil.len(), 1);
+        assert_eq!(hasil[0].text, "tersimpan");
+        assert_eq!(s.load_chats().unwrap()[0].unread, 1);
+        assert_eq!(s.load_names().unwrap().get(BUDI), Some("Budi"));
+    }
+
+    #[test]
+    fn teks_unicode_dan_multibaris_utuh() {
+        let mut s = Store::open_in_memory().unwrap();
+        let teks = "Halo 👋\nbaris kedua — “kutipan” 日本語";
+        s.insert_message(&pesan(BUDI, "a", 10, teks, false))
+            .unwrap();
+        assert_eq!(s.load_messages(BUDI, 1).unwrap()[0].text, teks);
+    }
+
+    #[test]
+    fn database_dari_versi_lebih_baru_ditolak() {
+        let dir = TempDir::new("store-versi");
+        let path = dir.path().join("riwayat.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "user_version", 99).unwrap();
+        }
+        match Store::open(&path) {
+            Err(StoreError::VersiTerlaluBaru(99)) => {}
+            Err(other) => panic!("galat tak terduga: {other}"),
+            Ok(_) => panic!("seharusnya ditolak"),
+        }
+    }
+}

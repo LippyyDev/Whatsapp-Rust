@@ -1,0 +1,928 @@
+//! Thread backend: menjalankan bot `whatsapp-rust` di runtime tokio sendiri
+//! dan menghubungkannya ke UI lewat channel.
+//!
+//! Alur data:
+//!
+//! - Pesan masuk disimpan lewat `InboundDurabilityHook`, yaitu pustaka baru
+//!   mengirim ack ke server setelah pesan tersimpan di SQLite lokal. Event
+//!   biasa bersifat *lossy* (antrean penuh membuang event), jadi tidak dipakai
+//!   sebagai satu-satunya jalur penyimpanan.
+//! - Setelah tersimpan, UI diberi kabar lewat [`BackendEvent`].
+//! - UI mengirim [`Command`] (kirim teks, logout, mulai ulang, tutup).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::task::JoinSet;
+use whatsapp_rust::prelude::*;
+use whatsapp_rust::{HookError, InboundDurabilityHook};
+
+use crate::convert::{self, NameOffer};
+use crate::events::{BackendEvent, Command};
+use crate::model::{ChatId, ChatKind, ChatMessage, MessageStatus, SENDER_SAYA};
+use crate::paths::{self, DataDirs};
+use crate::store::{NewMessage, SharedStore, Store, StoreResult, lock_store};
+
+/// Dipanggil setiap kali ada event baru, agar UI mau menggambar ulang.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+const BATAS_WAKTU_KIRIM: Duration = Duration::from_secs(60);
+const JEDA_MUAT_ULANG_GRUP: i64 = 10 * 60;
+const UKURAN_BATCH_RIWAYAT: usize = 500;
+
+/// Pegangan ke thread backend, dipegang oleh UI.
+pub struct Backend {
+    commands: UnboundedSender<Command>,
+    pub events: Receiver<BackendEvent>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Backend {
+    pub fn spawn(dirs: DataDirs, store: SharedStore, waker: Waker) -> std::io::Result<Self> {
+        let (event_tx, events) = channel();
+        let (commands, command_rx) = unbounded_channel();
+        let emitter = Emitter {
+            tx: event_tx,
+            waker,
+        };
+        let thread = std::thread::Builder::new()
+            .name("obrolan-backend".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_name("obrolan-tokio")
+                    .enable_all()
+                    .build();
+                match runtime {
+                    Ok(rt) => rt.block_on(run(dirs, store, emitter, command_rx)),
+                    Err(e) => emitter.emit(BackendEvent::Fatal(format!(
+                        "Tidak bisa memulai runtime tokio: {e}"
+                    ))),
+                }
+            })?;
+        Ok(Self {
+            commands,
+            events,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    /// Meminta backend berhenti dan menunggunya (paling lama `batas`).
+    pub fn shutdown(mut self, batas: Duration) {
+        let _ = self.commands.send(Command::Quit);
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let selesai = Arc::new(AtomicBool::new(false));
+        let tanda = selesai.clone();
+        let penunggu = std::thread::spawn(move || {
+            let _ = thread.join();
+            tanda.store(true, Ordering::Release);
+        });
+        let mulai = std::time::Instant::now();
+        while !selesai.load(Ordering::Acquire) && mulai.elapsed() < batas {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if selesai.load(Ordering::Acquire) {
+            let _ = penunggu.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Emitter {
+    tx: Sender<BackendEvent>,
+    waker: Waker,
+}
+
+impl Emitter {
+    fn emit(&self, event: BackendEvent) {
+        let _ = self.tx.send(event);
+        (self.waker)();
+    }
+}
+
+/// Keadaan yang dibagi antara jalur event pustaka dan loop utama.
+struct Shared {
+    store: SharedStore,
+    emit: Emitter,
+    /// Pustaka melaporkan perangkat ini sudah keluar (dari ponsel atau server).
+    logged_out: AtomicBool,
+    /// Detik Unix terakhir kali daftar grup dimuat; mencegah permintaan berulang.
+    last_group_refresh: AtomicI64,
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Menjalankan pekerjaan database di thread khusus agar runtime tidak macet.
+async fn db<T, F>(store: &SharedStore, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut Store) -> StoreResult<T> + Send + 'static,
+{
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || work(&mut lock_store(&store)))
+        .await
+        .map_err(|e| format!("tugas database terhenti: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+/// Menawarkan nama-nama ke penyimpanan dan mengabarkan yang berubah ke UI.
+fn announce_names(store: &Store, emit: &Emitter, offers: Vec<NameOffer>) -> StoreResult<()> {
+    for offer in offers {
+        if store.offer_name(&offer.jid, &offer.name, offer.source)? {
+            emit.emit(BackendEvent::Name {
+                jid: offer.jid,
+                name: offer.name,
+                source: offer.source,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Menyimpan pesan masuk dan mengabari UI untuk yang benar-benar baru.
+/// Idempoten, jadi aman dipanggil dari hook maupun dari event.
+async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Result<(), String> {
+    let converted: Vec<_> = batch.iter().filter_map(convert::inbound_to_new).collect();
+    if converted.is_empty() {
+        return Ok(());
+    }
+    let items: Vec<NewMessage> = converted.iter().map(|c| c.new.clone()).collect();
+    let names: Vec<NameOffer> = converted.into_iter().filter_map(|c| c.name).collect();
+    let emit = shared.emit.clone();
+
+    let fresh_items = db(&shared.store, move |store| {
+        let fresh = store.insert_batch(&items)?;
+        announce_names(store, &emit, names)?;
+        Ok(items
+            .into_iter()
+            .zip(fresh)
+            .filter_map(|(item, is_new)| is_new.then_some(item))
+            .collect::<Vec<_>>())
+    })
+    .await?;
+
+    for item in fresh_items {
+        shared.emit.emit(BackendEvent::Message {
+            message: item.message,
+            kind: item.kind,
+        });
+    }
+    Ok(())
+}
+
+/// Hook durabilitas: pustaka menunda ack sampai fungsi ini mengembalikan `Ok`.
+struct StoreHook {
+    shared: Arc<Shared>,
+}
+
+#[async_trait::async_trait]
+impl InboundDurabilityHook for StoreHook {
+    async fn on_messages(
+        &self,
+        _client: Arc<Client>,
+        batch: &[InboundMessage],
+    ) -> Result<(), HookError> {
+        persist_inbound(&self.shared, batch)
+            .await
+            .map_err(|e| -> HookError { e.into() })
+    }
+}
+
+fn pesan_logout_dari_server() -> String {
+    "Perangkat ini sudah dicabut dari akun (mungkin lewat menu Perangkat Tertaut di ponsel). \
+     Sesi dan riwayat lokal sudah dihapus."
+        .to_owned()
+}
+
+async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client>) {
+    let emit = &shared.emit;
+    match &*event {
+        Event::PairingQrCode(qr) => emit.emit(BackendEvent::Qr {
+            code: qr.code.clone(),
+        }),
+        Event::PairingQrCodesExhausted(_) => emit.emit(BackendEvent::QrExpired),
+        Event::PairSuccess(_) => emit.emit(BackendEvent::Paired),
+        Event::PairError(e) => {
+            emit.emit(BackendEvent::Notice(format!("Penautan gagal: {}", e.error)))
+        }
+        Event::QrScannedWithoutMultidevice(_) => emit.emit(BackendEvent::Notice(
+            "Ponsel Anda belum mendukung perangkat tertaut. Perbarui WhatsApp di ponsel.".into(),
+        )),
+        Event::Connected(_) => {
+            emit.emit(BackendEvent::Connected);
+            refresh_groups(shared.clone(), client);
+        }
+        Event::Disconnected(_) => emit.emit(BackendEvent::Disconnected),
+        Event::LoggedOut(info) => {
+            log::warn!("perangkat keluar: {:?}", info.reason);
+            shared.logged_out.store(true, Ordering::Release);
+        }
+        Event::StreamReplaced(_) => emit.emit(BackendEvent::Notice(
+            "Sesi ini digantikan oleh klien lain yang memakai akun yang sama.".into(),
+        )),
+        Event::ClientOutdated(_) => emit.emit(BackendEvent::Fatal(
+            "WhatsApp menolak versi klien ini karena sudah usang. \
+             Perbarui aplikasi ini ke versi terbaru."
+                .into(),
+        )),
+        Event::TemporaryBan(ban) => emit.emit(BackendEvent::Fatal(format!(
+            "WhatsApp membatasi akun ini sementara ({}). Sisa waktu sekitar {} menit. \
+             Jangan memaksa menyambung berulang kali.",
+            ban.code,
+            ban.expire.as_secs().div_ceil(60)
+        ))),
+        Event::ConnectFailure(failure) => {
+            log::warn!("gagal menyambung: {:?}", failure.reason);
+            emit.emit(BackendEvent::Notice(format!(
+                "Gagal menyambung ke WhatsApp ({:?}).",
+                failure.reason
+            )));
+        }
+        Event::ContactUpdate(update) => {
+            let offers = convert::contact_names(&update.jid, &update.action);
+            if !offers.is_empty() {
+                let emitter = emit.clone();
+                if let Err(e) = db(&shared.store, move |store| {
+                    announce_names(store, &emitter, offers)
+                })
+                .await
+                {
+                    log::warn!("gagal menyimpan nama kontak: {e}");
+                }
+            }
+        }
+        Event::Messages(batch) if !batch.hook_committed => {
+            // Pesan yang tidak lewat hook (mis. hasil pemulihan PDO).
+            if let Err(e) = persist_inbound(&shared, &batch.messages).await {
+                log::warn!("gagal menyimpan pesan: {e}");
+            }
+        }
+        Event::HistorySync(lazy) => import_history(&shared, (**lazy).clone()).await,
+        _ => {}
+    }
+}
+
+/// Memuat daftar grup (satu permintaan) supaya semua grup bisa dibuka dan
+/// punya nama, walau belum ada pesannya. Dibatasi sekali per 10 menit.
+fn refresh_groups(shared: Arc<Shared>, client: Arc<Client>) {
+    let now = now_secs();
+    let last = shared.last_group_refresh.load(Ordering::Acquire);
+    if last != 0 && now - last < JEDA_MUAT_ULANG_GRUP {
+        return;
+    }
+    shared.last_group_refresh.store(now, Ordering::Release);
+    tokio::spawn(async move {
+        match client.groups().list_participating().await {
+            Ok(groups) => {
+                let hasil = db(&shared.store, move |store| {
+                    for group in groups {
+                        let id = group.id.to_non_ad_string();
+                        store.ensure_chat(&id, ChatKind::Group)?;
+                        if let Some(subject) = group.subject.as_deref() {
+                            store.offer_name(&id, subject, crate::model::NameSource::Resmi)?;
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+                match hasil {
+                    Ok(()) => shared.emit.emit(BackendEvent::Reload),
+                    Err(e) => log::warn!("gagal menyimpan daftar grup: {e}"),
+                }
+            }
+            Err(e) => {
+                // Izinkan percobaan lagi pada sambungan berikutnya.
+                shared.last_group_refresh.store(0, Ordering::Release);
+                shared.emit.emit(BackendEvent::Notice(format!(
+                    "Daftar grup belum bisa dimuat: {e}"
+                )));
+            }
+        }
+    });
+}
+
+async fn import_history(shared: &Arc<Shared>, lazy: LazyHistory) {
+    let progress = lazy.progress();
+    let store = shared.store.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
+        let Some(sync) = lazy.get() else {
+            return Err("sebagian riwayat dari ponsel tidak bisa dibaca".to_owned());
+        };
+        let import = convert::import_history(sync);
+        let mut guard = lock_store(&store);
+        let mut baru = 0;
+        for chunk in import.messages.chunks(UKURAN_BATCH_RIWAYAT) {
+            let fresh = guard.insert_batch(chunk).map_err(|e| e.to_string())?;
+            baru += fresh.iter().filter(|f| **f).count();
+        }
+        for offer in &import.names {
+            guard
+                .offer_name(&offer.jid, &offer.name, offer.source)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok((import.messages.len(), baru))
+    })
+    .await;
+
+    match result {
+        Ok(Ok((total, baru))) => {
+            log::info!("riwayat: {total} pesan dibaca, {baru} baru");
+            if let Some(percent) = progress {
+                shared.emit.emit(BackendEvent::HistoryProgress(percent));
+            }
+            shared.emit.emit(BackendEvent::Reload);
+        }
+        Ok(Err(e)) => shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Sinkronisasi riwayat: {e}"))),
+        Err(e) => log::warn!("tugas riwayat terhenti: {e}"),
+    }
+}
+
+type LazyHistory = whatsapp_rust::wacore::types::events::LazyHistorySync;
+
+enum SessionEnd {
+    Quit,
+    Restart,
+}
+
+async fn run(
+    dirs: DataDirs,
+    store: SharedStore,
+    emit: Emitter,
+    mut commands: UnboundedReceiver<Command>,
+) {
+    if let Err(e) = dirs.ensure() {
+        emit.emit(BackendEvent::Fatal(format!(
+            "Tidak bisa membuat folder data ({}): {e}",
+            dirs.root().display()
+        )));
+        wait_for_quit(&mut commands).await;
+        return;
+    }
+    // Sisa dari sesi yang mati di tengah pengiriman tidak akan pernah selesai.
+    if let Err(e) = db(&store, |s| s.fail_stuck_sending().map(|_| ())).await {
+        log::warn!("gagal merapikan status pesan: {e}");
+    }
+    loop {
+        match run_session(&dirs, &store, &emit, &mut commands).await {
+            SessionEnd::Quit => break,
+            SessionEnd::Restart => continue,
+        }
+    }
+}
+
+async fn wait_for_quit(commands: &mut UnboundedReceiver<Command>) {
+    while let Some(command) = commands.recv().await {
+        if matches!(command, Command::Quit) {
+            return;
+        }
+    }
+}
+
+/// Menunggu pengguna memilih setelah galat fatal.
+async fn after_fatal(
+    dirs: &DataDirs,
+    store: &SharedStore,
+    emit: &Emitter,
+    commands: &mut UnboundedReceiver<Command>,
+    message: String,
+) -> SessionEnd {
+    emit.emit(BackendEvent::Fatal(message));
+    while let Some(command) = commands.recv().await {
+        match command {
+            Command::Restart => return SessionEnd::Restart,
+            Command::Quit => return SessionEnd::Quit,
+            Command::Logout => match wipe_everything(dirs, store).await {
+                Ok(()) => {
+                    emit.emit(BackendEvent::LoggedOut {
+                        message: "Sesi dan riwayat lokal sudah dihapus.".into(),
+                    });
+                    return SessionEnd::Restart;
+                }
+                Err(e) => emit.emit(BackendEvent::Notice(format!(
+                    "Sesi belum bisa dihapus: {e}"
+                ))),
+            },
+            Command::SendText { .. } => emit.emit(BackendEvent::Notice(
+                "Belum tersambung, pesan tidak dikirim.".into(),
+            )),
+        }
+    }
+    SessionEnd::Quit
+}
+
+async fn build_bot(dirs: &DataDirs, shared: &Arc<Shared>) -> Result<Bot, String> {
+    let path = dirs.session_db();
+    let path = path
+        .to_str()
+        .ok_or_else(|| "Jalur folder data memuat karakter yang tidak didukung.".to_owned())?;
+    let backend = SqliteStore::open(path)
+        .await
+        .map_err(|e| format!("Gagal membuka database sesi: {e}"))?;
+
+    let event_shared = shared.clone();
+    Bot::builder()
+        .with_backend(backend)
+        .with_event_delivery(EventDelivery::Ordered { capacity: 1024 })
+        .with_inbound_durability_hook(StoreHook {
+            shared: shared.clone(),
+        })
+        .on_event(move |event, client| handle_event(event_shared.clone(), event, client))
+        .build()
+        .await
+        .map_err(|e| format!("Gagal menyiapkan klien WhatsApp: {e}"))
+}
+
+/// Menghapus sesi dan riwayat lokal. Penanda ditulis dulu dan baru dicabut
+/// setelah keduanya berhasil, sehingga bila proses mati di tengah jalan atau
+/// berkas masih terkunci, penghapusan diselesaikan saat aplikasi dibuka lagi.
+async fn wipe_everything(dirs: &DataDirs, store: &SharedStore) -> Result<(), String> {
+    paths::set_pending_wipe(dirs).map_err(|e| format!("tidak bisa menulis penanda: {e}"))?;
+    let d = dirs.clone();
+    tokio::task::spawn_blocking(move || {
+        paths::wipe_session_files(&d, 10, Duration::from_millis(300))
+    })
+    .await
+    .map_err(|e| format!("tugas penghapusan terhenti: {e}"))?
+    .map_err(|e| format!("berkas sesi masih terkunci atau tidak bisa dihapus ({e})"))?;
+    db(store, |s| s.clear_all()).await?;
+    paths::clear_pending_wipe(dirs).map_err(|e| format!("tidak bisa mencabut penanda: {e}"))?;
+    Ok(())
+}
+
+async fn run_session(
+    dirs: &DataDirs,
+    store: &SharedStore,
+    emit: &Emitter,
+    commands: &mut UnboundedReceiver<Command>,
+) -> SessionEnd {
+    emit.emit(BackendEvent::Starting);
+
+    if paths::has_pending_wipe(dirs)
+        && let Err(e) = wipe_everything(dirs, store).await
+    {
+        return after_fatal(
+            dirs,
+            store,
+            emit,
+            commands,
+            format!(
+                "Logout sebelumnya belum selesai dan berkas sesi masih terkunci: {e}. \
+                     Tutup semua jendela aplikasi ini lalu buka lagi."
+            ),
+        )
+        .await;
+    }
+
+    let shared = Arc::new(Shared {
+        store: store.clone(),
+        emit: emit.clone(),
+        logged_out: AtomicBool::new(false),
+        last_group_refresh: AtomicI64::new(0),
+    });
+
+    let bot = match build_bot(dirs, &shared).await {
+        Ok(bot) => bot,
+        Err(message) => return after_fatal(dirs, store, emit, commands, message).await,
+    };
+    let client = bot.client();
+    let paired = client
+        .persistence_manager()
+        .get_device_snapshot()
+        .pn
+        .is_some();
+    let mut handle = bot.spawn();
+    emit.emit(BackendEvent::Ready { paired });
+
+    let mut sends: JoinSet<()> = JoinSet::new();
+    loop {
+        tokio::select! {
+            command = commands.recv() => match command {
+                Some(Command::SendText { chat_id, text }) => {
+                    queue_send(&client, &shared, &mut sends, chat_id, text).await;
+                }
+                Some(Command::Logout) => {
+                    sends.abort_all();
+                    let released = client.store_release();
+                    let report = client.logout().await;
+                    log::info!("logout: deregistrasi {:?}", report.deregistration);
+                    drop(client);
+                    let _ = tokio::time::timeout(Duration::from_secs(15), &mut handle).await;
+                    drop(handle);
+                    let _ = tokio::time::timeout(Duration::from_secs(10), released.wait()).await;
+                    return finish_logout(dirs, store, emit, commands,
+                        "Anda sudah keluar. Sesi dan riwayat lokal sudah dihapus.".into()).await;
+                }
+                Some(Command::Restart) => {
+                    sends.abort_all();
+                    stop_session(handle, client).await;
+                    return SessionEnd::Restart;
+                }
+                Some(Command::Quit) | None => {
+                    sends.abort_all();
+                    stop_session(handle, client).await;
+                    return SessionEnd::Quit;
+                }
+            },
+            outcome = &mut handle => {
+                sends.abort_all();
+                if shared.logged_out.load(Ordering::Acquire) {
+                    let released = client.store_release();
+                    drop(client);
+                    drop(handle);
+                    let _ = tokio::time::timeout(Duration::from_secs(10), released.wait()).await;
+                    return finish_logout(dirs, store, emit, commands, pesan_logout_dari_server()).await;
+                }
+                drop(client);
+                return after_fatal(dirs, store, emit, commands,
+                    format!("Sambungan ke WhatsApp berhenti ({outcome:?}). \
+                             Tekan \"Coba lagi\" untuk memulai ulang.")).await;
+            },
+            Some(_) = sends.join_next(), if !sends.is_empty() => {}
+        }
+    }
+}
+
+async fn finish_logout(
+    dirs: &DataDirs,
+    store: &SharedStore,
+    emit: &Emitter,
+    commands: &mut UnboundedReceiver<Command>,
+    message: String,
+) -> SessionEnd {
+    match wipe_everything(dirs, store).await {
+        Ok(()) => {
+            emit.emit(BackendEvent::LoggedOut { message });
+            SessionEnd::Restart
+        }
+        Err(e) => after_fatal(
+            dirs,
+            store,
+            emit,
+            commands,
+            format!(
+                "Anda sudah keluar dari akun, tetapi berkas sesi lokal belum bisa dihapus: {e}. \
+                     Tutup aplikasi lalu buka lagi; penghapusan akan diselesaikan otomatis."
+            ),
+        )
+        .await,
+    }
+}
+
+async fn stop_session(handle: BotHandle, client: Arc<Client>) {
+    let released = client.store_release();
+    drop(client);
+    let _ = tokio::time::timeout(Duration::from_secs(15), handle.shutdown()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(10), released.wait()).await;
+}
+
+/// Menyimpan pesan keluar (status "mengirim") lalu mengirimnya di tugas
+/// terpisah, supaya loop perintah tetap tanggap dan urutan tampilan terjaga.
+async fn queue_send(
+    client: &Arc<Client>,
+    shared: &Arc<Shared>,
+    sends: &mut JoinSet<()>,
+    chat_id: ChatId,
+    text: String,
+) {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let (Some(kind), Ok(jid)) = (ChatKind::from_jid(&chat_id), chat_id.parse::<Jid>()) else {
+        shared.emit.emit(BackendEvent::Notice(
+            "Chat tujuan tidak valid, pesan tidak dikirim.".into(),
+        ));
+        return;
+    };
+
+    let message_id = client.generate_message_id();
+    let message = ChatMessage {
+        id: message_id.as_str().to_owned(),
+        chat_id: chat_id.clone(),
+        sender: SENDER_SAYA.to_owned(),
+        sender_name: None,
+        from_me: true,
+        text: text.clone(),
+        timestamp: now_secs(),
+        status: MessageStatus::Mengirim,
+    };
+    let item = NewMessage {
+        message: message.clone(),
+        kind,
+        read: true,
+    };
+    if let Err(e) = db(&shared.store, move |s| s.insert_message(&item).map(|_| ())).await {
+        shared.emit.emit(BackendEvent::Notice(format!(
+            "Pesan tidak bisa disimpan, jadi tidak dikirim: {e}"
+        )));
+        return;
+    }
+    shared.emit.emit(BackendEvent::Message { message, kind });
+
+    let client = client.clone();
+    let shared = shared.clone();
+    let msg_id = message_id.as_str().to_owned();
+    sends.spawn(async move {
+        let request = SendRequest::new(&jid, wa::Message::text(text))
+            .with_options(SendOptions::default().with_message_id(message_id));
+        let outcome = tokio::time::timeout(BATAS_WAKTU_KIRIM, client.send(request)).await;
+        let (status, error) = match outcome {
+            Ok(Ok(_)) => (MessageStatus::Terkirim, None),
+            Ok(Err(e)) => (MessageStatus::Gagal, Some(e.to_string())),
+            Err(_) => (
+                MessageStatus::Gagal,
+                Some("waktu habis menunggu server".to_owned()),
+            ),
+        };
+        let (cid, mid) = (chat_id.clone(), msg_id.clone());
+        if let Err(e) = db(&shared.store, move |s| {
+            s.set_status(&cid, &mid, status).map(|_| ())
+        })
+        .await
+        {
+            log::warn!("gagal menyimpan status pesan: {e}");
+        }
+        shared.emit.emit(BackendEvent::StatusChanged {
+            chat_id,
+            msg_id,
+            status,
+        });
+        if let Some(error) = error {
+            shared.emit.emit(BackendEvent::Notice(format!(
+                "Pesan gagal terkirim: {error}"
+            )));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TempDir;
+    use std::sync::mpsc::Receiver;
+    use whatsapp_rust::Timestamp;
+
+    fn emitter() -> (Emitter, Receiver<BackendEvent>) {
+        let (tx, rx) = channel();
+        (
+            Emitter {
+                tx,
+                waker: Arc::new(|| {}),
+            },
+            rx,
+        )
+    }
+
+    fn shared_uji() -> (Arc<Shared>, Receiver<BackendEvent>) {
+        let (emit, rx) = emitter();
+        let store: SharedStore = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+        (
+            Arc::new(Shared {
+                store,
+                emit,
+                logged_out: AtomicBool::new(false),
+                last_group_refresh: AtomicI64::new(0),
+            }),
+            rx,
+        )
+    }
+
+    fn pesan_masuk(id: &str, text: &str) -> InboundMessage {
+        let mut info = MessageInfo::default();
+        info.source.chat = Jid::pn("62811");
+        info.source.sender = Jid::pn("62811");
+        info.id = id.to_owned().into();
+        info.push_name = "Budi".into();
+        info.timestamp = Timestamp::from_secs(1000).unwrap();
+        InboundMessage::builder()
+            .message(Arc::new(wa::Message::text(text)))
+            .info(Arc::new(info))
+            .build()
+    }
+
+    fn kosongkan(rx: &Receiver<BackendEvent>) -> Vec<BackendEvent> {
+        rx.try_iter().collect()
+    }
+
+    #[tokio::test]
+    async fn pesan_masuk_disimpan_lalu_dikabarkan_dan_tidak_ganda() {
+        let (shared, rx) = shared_uji();
+        let batch = [pesan_masuk("A1", "halo"), pesan_masuk("A2", "apa kabar")];
+        persist_inbound(&shared, &batch).await.unwrap();
+
+        let events = kosongkan(&rx);
+        let pesan: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                BackendEvent::Message { message, .. } => Some(message.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pesan, ["halo", "apa kabar"]);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            BackendEvent::Name { name, .. } if name == "Budi"
+        )));
+
+        // Pengiriman ulang (at-least-once dari pustaka) tidak boleh menggandakan.
+        persist_inbound(&shared, &batch).await.unwrap();
+        assert!(
+            kosongkan(&rx)
+                .iter()
+                .all(|e| !matches!(e, BackendEvent::Message { .. }))
+        );
+        let jumlah = lock_store(&shared.store).message_count().unwrap();
+        assert_eq!(jumlah, 2);
+    }
+
+    #[tokio::test]
+    async fn batch_tanpa_pesan_yang_ditampilkan_tidak_menghasilkan_apa_apa() {
+        let (shared, rx) = shared_uji();
+        let kosong = InboundMessage::builder()
+            .message(Arc::new(wa::Message::default()))
+            .info(Arc::new({
+                let mut info = MessageInfo::default();
+                info.source.chat = Jid::pn("62811");
+                info
+            }))
+            .build();
+        persist_inbound(&shared, &[kosong]).await.unwrap();
+        assert!(kosongkan(&rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn menghapus_sesi_dan_riwayat_lalu_mencabut_penanda() {
+        let tmp = TempDir::new("backend-hapus");
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        dirs.ensure().unwrap();
+        for f in dirs.session_files() {
+            std::fs::write(f, b"kunci").unwrap();
+        }
+        let store: SharedStore = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+        lock_store(&store)
+            .insert_message(&NewMessage {
+                message: ChatMessage {
+                    id: "1".into(),
+                    chat_id: "62811@s.whatsapp.net".into(),
+                    sender: "62811@s.whatsapp.net".into(),
+                    sender_name: None,
+                    from_me: false,
+                    text: "rahasia".into(),
+                    timestamp: 1,
+                    status: MessageStatus::Diterima,
+                },
+                kind: ChatKind::Direct,
+                read: false,
+            })
+            .unwrap();
+
+        wipe_everything(&dirs, &store).await.unwrap();
+        assert!(dirs.session_files().iter().all(|f| !f.exists()));
+        assert_eq!(lock_store(&store).message_count().unwrap(), 0);
+        assert!(!paths::has_pending_wipe(&dirs));
+    }
+
+    #[tokio::test]
+    async fn penghapusan_yang_gagal_meninggalkan_penanda_untuk_diselesaikan_nanti() {
+        let tmp = TempDir::new("backend-hapus-gagal");
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        dirs.ensure().unwrap();
+        // Folder berisi menghalangi remove_file: meniru berkas yang terkunci di Windows.
+        std::fs::create_dir_all(dirs.session_db()).unwrap();
+        std::fs::write(dirs.session_db().join("isi"), b"x").unwrap();
+        let store: SharedStore = Arc::new(std::sync::Mutex::new(Store::open_in_memory().unwrap()));
+        let hasil = wipe_everything(&dirs, &store).await;
+        assert!(hasil.is_err());
+        assert!(paths::has_pending_wipe(&dirs), "penanda harus tetap ada");
+    }
+
+    /// Membangun bot sungguhan (tanpa menyambung ke jaringan): membuktikan
+    /// backend SQLite pustaka menerima hook durabilitas kita dan perangkat
+    /// baru terdeteksi sebagai belum tertaut.
+    #[tokio::test]
+    async fn bot_bisa_dibangun_dengan_hook_dan_perangkat_baru_belum_tertaut() {
+        let tmp = TempDir::new("backend-bot");
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        dirs.ensure().unwrap();
+        let (shared, _rx) = shared_uji();
+        let bot = build_bot(&dirs, &shared)
+            .await
+            .expect("bot harus terbangun");
+        let client = bot.client();
+        assert!(
+            client
+                .persistence_manager()
+                .get_device_snapshot()
+                .pn
+                .is_none()
+        );
+        assert!(dirs.session_db().exists(), "database sesi harus dibuat");
+        assert!(!client.generate_message_id().as_str().is_empty());
+    }
+
+    /// Tanpa koneksi, pengiriman harus berakhir "gagal" dengan jelas dan
+    /// tersimpan, bukan menggantung atau hilang.
+    #[tokio::test]
+    async fn kirim_saat_tidak_tersambung_berakhir_gagal_dan_tersimpan() {
+        let tmp = TempDir::new("backend-kirim");
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        dirs.ensure().unwrap();
+        let (shared, rx) = shared_uji();
+        let bot = build_bot(&dirs, &shared).await.unwrap();
+        let client = bot.client();
+
+        let mut sends = JoinSet::new();
+        queue_send(
+            &client,
+            &shared,
+            &mut sends,
+            "62811@s.whatsapp.net".into(),
+            "  halo  ".into(),
+        )
+        .await;
+        // Pesan langsung tersimpan sebagai "mengirim" sebelum ada hasil jaringan.
+        let awal = kosongkan(&rx);
+        let teks_awal = awal.iter().find_map(|e| match e {
+            BackendEvent::Message { message, .. } => Some((message.text.clone(), message.status)),
+            _ => None,
+        });
+        assert_eq!(
+            teks_awal,
+            Some(("halo".to_owned(), MessageStatus::Mengirim))
+        );
+
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while sends.join_next().await.is_some() {}
+        })
+        .await
+        .expect("pengiriman tanpa koneksi tidak boleh menggantung");
+
+        let akhir = kosongkan(&rx);
+        assert!(akhir.iter().any(|e| matches!(
+            e,
+            BackendEvent::StatusChanged {
+                status: MessageStatus::Gagal,
+                ..
+            }
+        )));
+        assert!(akhir.iter().any(|e| matches!(e, BackendEvent::Notice(_))));
+        let tersimpan = lock_store(&shared.store)
+            .load_messages("62811@s.whatsapp.net", 10)
+            .unwrap();
+        assert_eq!(tersimpan.len(), 1);
+        assert_eq!(tersimpan[0].status, MessageStatus::Gagal);
+    }
+
+    #[tokio::test]
+    async fn teks_kosong_atau_chat_tidak_valid_tidak_dikirim() {
+        let tmp = TempDir::new("backend-kirim-tolak");
+        let dirs = DataDirs::new(tmp.path().join("data"));
+        dirs.ensure().unwrap();
+        let (shared, rx) = shared_uji();
+        let bot = build_bot(&dirs, &shared).await.unwrap();
+        let client = bot.client();
+        let mut sends = JoinSet::new();
+        queue_send(
+            &client,
+            &shared,
+            &mut sends,
+            "62811@s.whatsapp.net".into(),
+            "   ".into(),
+        )
+        .await;
+        queue_send(
+            &client,
+            &shared,
+            &mut sends,
+            "status@broadcast".into(),
+            "x".into(),
+        )
+        .await;
+        assert!(sends.is_empty());
+        let events = kosongkan(&rx);
+        assert_eq!(
+            events.len(),
+            1,
+            "hanya satu pemberitahuan untuk chat tak valid"
+        );
+        assert!(matches!(events[0], BackendEvent::Notice(_)));
+        assert_eq!(lock_store(&shared.store).message_count().unwrap(), 0);
+    }
+}

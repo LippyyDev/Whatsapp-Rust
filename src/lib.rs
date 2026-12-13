@@ -1,0 +1,25 @@
+//! Obrolan: klien desktop WhatsApp tidak resmi untuk belajar.
+//!
+//! Logika dipisah dari UI supaya bisa diuji tanpa jaringan maupun jendela:
+//!
+//! - [`model`]: tipe data, aturan nama, dan fungsi tampilan murni
+//! - [`store`]: penyimpanan SQLite lokal untuk chat dan pesan
+//! - [`state`]: keadaan layar dan aturan perubahannya
+//! - [`events`]: pesan antara thread UI dan thread backend
+//! - [`paths`]: lokasi data dan penghapusan sesi
+
+pub mod app;
+pub mod backend;
+pub mod convert;
+pub mod events;
+pub mod format;
+pub mod icons;
+pub mod model;
+pub mod paths;
+pub mod qr;
+pub mod state;
+pub mod store;
+pub mod theme;
+
+#[cfg(test)]
+pub mod testutil;

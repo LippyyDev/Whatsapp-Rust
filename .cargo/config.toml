@@ -1,0 +1,4 @@
+# Menyatukan runtime C (CRT) ke dalam .exe, supaya program berjalan di PC Windows
+# yang belum memasang "Microsoft Visual C++ Redistributable".
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
