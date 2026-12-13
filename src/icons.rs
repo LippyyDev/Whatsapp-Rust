@@ -203,3 +203,172 @@ pub fn avatar(p: &Painter, c: Pos2, r: f32, bg: Color32, fg: Color32, is_group: 
         person(p, c, r, fg);
     }
 }
+
+/// Dua centang: pesan sudah sampai (abu-abu) atau dibaca (biru).
+pub fn double_check(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    line(
+        p,
+        vec![q(-10.0, 0.5), q(-6.0, 4.5), q(2.0, -4.5)],
+        1.9 * u,
+        col,
+    );
+    line(
+        p,
+        vec![q(-3.0, 3.5), q(-1.5, 4.5), q(7.0, -4.5)],
+        1.9 * u,
+        col,
+    );
+}
+
+/// Panah "diteruskan".
+pub fn forward(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    line(
+        p,
+        vec![q(-8.0, 6.0), q(-8.0, 0.0), q(1.0, -4.0)],
+        1.9 * u,
+        col,
+    );
+    fill(p, vec![q(1.0, -9.0), q(10.0, -2.0), q(1.0, 5.0)], col);
+}
+
+/// Lingkaran dicoret: pesan dihapus.
+pub fn blocked(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    p.circle_stroke(c, 8.0 * u, Stroke::new(1.7 * u, col));
+    line(
+        p,
+        vec![
+            pos2(c.x - 5.6 * u, c.y - 5.6 * u),
+            pos2(c.x + 5.6 * u, c.y + 5.6 * u),
+        ],
+        1.7 * u,
+        col,
+    );
+}
+
+/// Gagang telepon (panggilan suara).
+pub fn phone(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    let mut pts = vec![q(-8.0, -8.0)];
+    pts.extend(arc(q(-3.0, -3.0), 7.0 * u, PI * 1.15, PI * 0.15 + PI));
+    line(p, pts, 1.9 * u, col);
+    line(
+        p,
+        vec![
+            q(-8.0, -8.0),
+            q(-8.0, -4.0),
+            q(-4.5, 1.0),
+            q(1.0, 4.5),
+            q(5.0, 4.5),
+            q(8.0, 8.0),
+        ],
+        1.9 * u,
+        col,
+    );
+}
+
+/// Kamera video (panggilan video).
+pub fn video(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    p.rect_stroke(
+        Rect::from_two_pos(q(-10.0, -6.0), q(3.0, 6.0)),
+        2.5 * u,
+        Stroke::new(1.8 * u, col),
+        eframe::egui::StrokeKind::Inside,
+    );
+    fill(
+        p,
+        vec![q(5.0, -2.0), q(10.0, -6.0), q(10.0, 6.0), q(5.0, 2.0)],
+        col,
+    );
+}
+
+/// Cincin status (tab Status).
+pub fn status_ring(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    for (a0, a1) in [(0.1, 1.9), (2.2, 4.0), (4.3, 6.1)] {
+        line(p, arc(c, 9.0 * u, a0, a1), 1.9 * u, col);
+    }
+    p.circle_stroke(c, 4.5 * u, Stroke::new(1.9 * u, col));
+}
+
+/// Gelembung dengan gelombang suara (tab Saluran).
+pub fn channels(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    p.circle_stroke(c, 2.2 * u, Stroke::new(1.9 * u, col));
+    line(p, arc(c, 6.0 * u, -0.9, 0.9), 1.8 * u, col);
+    line(p, arc(c, 6.0 * u, PI - 0.9, PI + 0.9), 1.8 * u, col);
+    line(p, arc(c, 10.0 * u, -0.75, 0.75), 1.8 * u, col);
+    line(p, arc(c, 10.0 * u, PI - 0.75, PI + 0.75), 1.8 * u, col);
+}
+
+/// Tiga orang (tab Komunitas).
+pub fn people(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    for (dx, r) in [(-7.0, 2.6), (7.0, 2.6), (0.0, 3.4)] {
+        p.circle_stroke(
+            pos2(c.x + dx * u, c.y - 3.5 * u),
+            r * u,
+            Stroke::new(1.7 * u, col),
+        );
+    }
+    line(
+        p,
+        arc(pos2(c.x, c.y + 9.0 * u), 6.5 * u, PI * 1.12, PI * 1.88),
+        1.8 * u,
+        col,
+    );
+    line(
+        p,
+        arc(
+            pos2(c.x - 9.5 * u, c.y + 8.0 * u),
+            4.5 * u,
+            PI * 1.3,
+            PI * 1.95,
+        ),
+        1.7 * u,
+        col,
+    );
+    line(
+        p,
+        arc(
+            pos2(c.x + 9.5 * u, c.y + 8.0 * u),
+            4.5 * u,
+            PI * 1.05,
+            PI * 1.7,
+        ),
+        1.7 * u,
+        col,
+    );
+}
+
+/// Kotak arsip dengan panah ke bawah.
+pub fn archive(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    let u = s / 24.0;
+    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
+    p.rect_stroke(
+        Rect::from_two_pos(q(-9.0, -9.0), q(9.0, -4.0)),
+        1.5 * u,
+        Stroke::new(1.7 * u, col),
+        eframe::egui::StrokeKind::Inside,
+    );
+    line(
+        p,
+        vec![q(-7.5, -4.0), q(-7.5, 9.0), q(7.5, 9.0), q(7.5, -4.0)],
+        1.7 * u,
+        col,
+    );
+    line(p, vec![q(0.0, -1.0), q(0.0, 5.5)], 1.7 * u, col);
+    line(
+        p,
+        vec![q(-3.0, 2.5), q(0.0, 5.5), q(3.0, 2.5)],
+        1.7 * u,
+        col,
+    );
+}

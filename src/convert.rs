@@ -3,7 +3,9 @@
 
 use whatsapp_rust::prelude::*;
 
-use crate::model::{ChatId, ChatKind, ChatMessage, MessageStatus, NameSource, SENDER_SAYA};
+use whatsapp_rust::wacore::types::presence::ReceiptType;
+
+use crate::model::{ChatId, ChatKind, ChatMessage, MessageStatus, NameSource, Quote, SENDER_SAYA};
 use crate::store::NewMessage;
 
 /// Sebuah nama yang ditemukan, siap ditawarkan ke buku nama.
@@ -117,9 +119,148 @@ struct MessageSourceRef<'a> {
     recipient_alt: Option<&'a Jid>,
 }
 
+/// Info konteks (kutipan, diteruskan) dari jenis pesan yang membawanya.
+fn context_of(base: &wa::Message) -> Option<&wa::ContextInfo> {
+    base.extended_text_message
+        .as_option()
+        .and_then(|m| m.context_info.as_option())
+        .or_else(|| {
+            base.image_message
+                .as_option()
+                .and_then(|m| m.context_info.as_option())
+        })
+        .or_else(|| {
+            base.video_message
+                .as_option()
+                .and_then(|m| m.context_info.as_option())
+        })
+        .or_else(|| {
+            base.audio_message
+                .as_option()
+                .and_then(|m| m.context_info.as_option())
+        })
+        .or_else(|| {
+            base.document_message
+                .as_option()
+                .and_then(|m| m.context_info.as_option())
+        })
+        .or_else(|| {
+            base.sticker_message
+                .as_option()
+                .and_then(|m| m.context_info.as_option())
+        })
+}
+
+/// Kutipan pesan yang dibalas dan penanda "diteruskan". `own` berisi JID akun
+/// kita (tanpa bagian perangkat) agar kutipan pesan sendiri dikenali.
+pub fn kutipan_dan_diteruskan(message: &wa::Message, own: &[String]) -> (Option<Quote>, bool) {
+    let Some(ctx) = context_of(message.get_base_message()) else {
+        return (None, false);
+    };
+    let diteruskan = ctx.is_forwarded.unwrap_or(false);
+    let kutipan = ctx.quoted_message.as_option().and_then(|q| {
+        let text = body_of(q)?;
+        let sender = ctx
+            .participant
+            .as_deref()
+            .map(normalize_jid)
+            .map(|p| {
+                if own.contains(&p) {
+                    SENDER_SAYA.to_owned()
+                } else {
+                    p
+                }
+            })
+            .unwrap_or_default();
+        Some(Quote { sender, text })
+    });
+    (kutipan, diteruskan)
+}
+
+/// Status pesan keluar dari sinkronisasi riwayat.
+fn status_riwayat(status: Option<wa::web_message_info::Status>) -> MessageStatus {
+    use wa::web_message_info::Status;
+    match status {
+        Some(Status::DELIVERY_ACK) => MessageStatus::Sampai,
+        Some(Status::READ | Status::PLAYED) => MessageStatus::Dibaca,
+        _ => MessageStatus::Terkirim,
+    }
+}
+
+/// Status baru dari tanda terima, atau `None` bila tidak relevan.
+/// Di grup, "dibaca" oleh satu anggota belum berarti semua membaca, jadi tidak
+/// dinaikkan melewati "sampai" (tidak ada centang biru yang menyesatkan).
+pub fn status_dari_receipt(
+    tipe: &ReceiptType,
+    di_grup: bool,
+    dari_perangkat_sendiri: bool,
+) -> Option<MessageStatus> {
+    if dari_perangkat_sendiri {
+        return None;
+    }
+    match tipe {
+        ReceiptType::Delivered => Some(MessageStatus::Sampai),
+        ReceiptType::Read | ReceiptType::Played => Some(if di_grup {
+            MessageStatus::Sampai
+        } else {
+            MessageStatus::Dibaca
+        }),
+        _ => None,
+    }
+}
+
+/// Apa yang harus dilakukan terhadap penyimpanan akibat sebuah pesan masuk.
+#[derive(Debug, Clone)]
+pub enum Aksi {
+    Baru(Inbound),
+    /// Pesan dihapus untuk semua orang.
+    Hapus {
+        id: String,
+        from_me: bool,
+    },
+    /// Isi pesan diedit.
+    Edit {
+        id: String,
+        from_me: bool,
+        text: String,
+    },
+}
+
+/// Pesan protokol yang mengubah pesan lain (hapus atau edit).
+fn aksi_protokol(m: &InboundMessage) -> Option<Aksi> {
+    use wa::message::protocol_message::Type;
+    let proto = m.message.get_base_message().protocol_message.as_option()?;
+    let id = proto
+        .key
+        .as_option()?
+        .id
+        .clone()
+        .filter(|id| !id.is_empty())?;
+    // Kunci menunjuk pesan dari sudut pandang pengirim perintah ini: bila kita
+    // sendiri (dari perangkat lain) yang menghapus/mengedit, targetnya milik kita.
+    let from_me = m.info.source.is_from_me;
+    match proto.r#type {
+        Some(Type::REVOKE) => Some(Aksi::Hapus { id, from_me }),
+        Some(Type::MESSAGE_EDIT) => {
+            let text = proto.edited_message.as_option().and_then(body_of)?;
+            Some(Aksi::Edit { id, from_me, text })
+        }
+        _ => None,
+    }
+}
+
+/// Menerjemahkan satu pesan masuk menjadi aksi pada penyimpanan. `None` bila
+/// bukan sesuatu yang kita tampilkan (status, kanal, siaran, reaksi, dll).
+pub fn inbound_aksi(m: &InboundMessage, own: &[String]) -> Option<Aksi> {
+    if let Some(aksi) = aksi_protokol(m) {
+        return Some(aksi);
+    }
+    inbound_to_new(m, own).map(Aksi::Baru)
+}
+
 /// Menerjemahkan satu pesan masuk. `None` bila bukan pesan yang kita tampilkan
 /// (status, kanal, daftar siaran, reaksi, dll).
-pub fn inbound_to_new(m: &InboundMessage) -> Option<Inbound> {
+pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
     let info = &*m.info;
     if info.is_status_stanza {
         return None;
@@ -150,6 +291,7 @@ pub fn inbound_to_new(m: &InboundMessage) -> Option<Inbound> {
         name: name.clone(),
         source: NameSource::PushName,
     });
+    let (quote, forwarded) = kutipan_dan_diteruskan(&m.message, own);
 
     Some(Inbound {
         new: NewMessage {
@@ -166,6 +308,9 @@ pub fn inbound_to_new(m: &InboundMessage) -> Option<Inbound> {
                 } else {
                     MessageStatus::Diterima
                 },
+                quote,
+                forwarded,
+                ..Default::default()
             },
             kind,
             read: from_me,
@@ -176,7 +321,7 @@ pub fn inbound_to_new(m: &InboundMessage) -> Option<Inbound> {
 
 /// Menerjemahkan satu paket sinkronisasi riwayat dari ponsel.
 /// Semua pesan riwayat dianggap sudah dibaca.
-pub fn import_history(sync: &wa::HistorySync) -> HistoryImport {
+pub fn import_history(sync: &wa::HistorySync, own: &[String]) -> HistoryImport {
     let mut out = HistoryImport::default();
 
     for pushname in &sync.pushnames {
@@ -248,6 +393,11 @@ pub fn import_history(sync: &wa::HistorySync) -> HistoryImport {
                 push_name.map(str::to_owned)
             };
             let timestamp = i64::try_from(web.message_timestamp.unwrap_or(0)).unwrap_or(0);
+            let (quote, forwarded) = web
+                .message
+                .as_option()
+                .map(|m| kutipan_dan_diteruskan(m, own))
+                .unwrap_or_default();
 
             out.messages.push(NewMessage {
                 message: ChatMessage {
@@ -259,10 +409,13 @@ pub fn import_history(sync: &wa::HistorySync) -> HistoryImport {
                     text,
                     timestamp,
                     status: if from_me {
-                        MessageStatus::Terkirim
+                        status_riwayat(web.status)
                     } else {
                         MessageStatus::Diterima
                     },
+                    quote,
+                    forwarded,
+                    ..Default::default()
                 },
                 kind,
                 read: true,
@@ -376,7 +529,7 @@ mod tests {
     #[test]
     fn pesan_masuk_pribadi_diterjemahkan() {
         let m = masuk_dm(Jid::pn("62811"), "ABC1", 1700, "Budi", teks("halo"));
-        let hasil = inbound_to_new(&m).unwrap();
+        let hasil = inbound_to_new(&m, &[]).unwrap();
         let p = &hasil.new.message;
         assert_eq!(p.chat_id, "62811@s.whatsapp.net");
         assert_eq!(p.sender, "62811@s.whatsapp.net");
@@ -405,7 +558,7 @@ mod tests {
             .message(Arc::new(teks("dari HP")))
             .info(Arc::new(info))
             .build();
-        let hasil = inbound_to_new(&m).unwrap();
+        let hasil = inbound_to_new(&m, &[]).unwrap();
         assert_eq!(hasil.new.message.chat_id, "62822@s.whatsapp.net");
         assert_eq!(hasil.new.message.sender, SENDER_SAYA);
         assert!(hasil.new.message.from_me);
@@ -426,7 +579,7 @@ mod tests {
             .message(Arc::new(teks("rapat jam 9")))
             .info(Arc::new(info))
             .build();
-        let hasil = inbound_to_new(&m).unwrap();
+        let hasil = inbound_to_new(&m, &[]).unwrap();
         assert_eq!(hasil.new.message.chat_id, "1203@g.us");
         assert_eq!(hasil.new.message.sender, "62811@s.whatsapp.net");
         assert_eq!(hasil.new.kind, ChatKind::Group);
@@ -445,14 +598,14 @@ mod tests {
             .message(Arc::new(teks("hai")))
             .info(Arc::new(info))
             .build();
-        let hasil = inbound_to_new(&m).unwrap();
+        let hasil = inbound_to_new(&m, &[]).unwrap();
         assert_eq!(hasil.new.message.chat_id, "62811@s.whatsapp.net");
     }
 
     #[test]
     fn chat_lid_tanpa_nomor_tetap_memakai_lid() {
         let m = masuk_dm(Jid::lid("987654"), "L2", 5, "", teks("hai"));
-        let hasil = inbound_to_new(&m).unwrap();
+        let hasil = inbound_to_new(&m, &[]).unwrap();
         assert_eq!(hasil.new.message.chat_id, "987654@lid");
         assert!(
             hasil.name.is_none(),
@@ -469,13 +622,13 @@ mod tests {
             .message(Arc::new(teks("status")))
             .info(Arc::new(status))
             .build();
-        assert!(inbound_to_new(&m).is_none());
+        assert!(inbound_to_new(&m, &[]).is_none());
 
         let kanal = masuk_dm(Jid::newsletter("123"), "N1", 1, "", teks("berita"));
-        assert!(inbound_to_new(&kanal).is_none());
+        assert!(inbound_to_new(&kanal, &[]).is_none());
 
         let kosong = masuk_dm(Jid::pn("62811"), "E1", 1, "", wa::Message::default());
-        assert!(inbound_to_new(&kosong).is_none());
+        assert!(inbound_to_new(&kosong, &[]).is_none());
     }
 
     fn web_msg(
@@ -528,7 +681,7 @@ mod tests {
         pn.pushname = Some("Dewi".into());
         sync.pushnames = vec![pn];
 
-        let hasil = import_history(&sync);
+        let hasil = import_history(&sync, &[]);
         assert_eq!(hasil.messages.len(), 3, "status@broadcast dilewati");
         assert!(
             hasil.messages.iter().all(|m| m.read),
@@ -582,7 +735,7 @@ mod tests {
         conv.messages = vec![tanpa_id, kosong, tanpa_pengirim, baik];
         let mut sync = wa::HistorySync::default();
         sync.conversations = vec![conv];
-        let hasil = import_history(&sync);
+        let hasil = import_history(&sync, &[]);
         assert_eq!(hasil.messages.len(), 1);
         assert_eq!(hasil.messages[0].message.id, "b");
     }
@@ -595,8 +748,242 @@ mod tests {
         conv.messages = vec![web_msg("m", false, 5, None, "hai")];
         let mut sync = wa::HistorySync::default();
         sync.conversations = vec![conv];
-        let hasil = import_history(&sync);
+        let hasil = import_history(&sync, &[]);
         assert_eq!(hasil.messages[0].message.chat_id, "62811@s.whatsapp.net");
+    }
+
+    fn balasan(teks: &str, kutip: &str, peserta: &str, diteruskan: bool) -> wa::Message {
+        let mut ctx = wa::ContextInfo::default();
+        ctx.participant = Some(peserta.into());
+        ctx.is_forwarded = Some(diteruskan);
+        ctx.quoted_message = MessageField::some(wa::Message::text(kutip));
+        let mut ext = wa::message::ExtendedTextMessage::default();
+        ext.text = Some(teks.into());
+        ext.context_info = MessageField::some(ctx);
+        let mut msg = wa::Message::default();
+        msg.extended_text_message = MessageField::some(ext);
+        msg
+    }
+
+    #[test]
+    fn balasan_membawa_kutipan_dan_pesan_sendiri_dikenali_dari_jid_perangkat_lain() {
+        let saya = vec!["62899@s.whatsapp.net".to_owned()];
+        let msg = balasan("setuju", "Besok jadi?", "62899:7@s.whatsapp.net", false);
+        let (q, fwd) = kutipan_dan_diteruskan(&msg, &saya);
+        assert_eq!(
+            q,
+            Some(Quote {
+                sender: SENDER_SAYA.into(),
+                text: "Besok jadi?".into()
+            })
+        );
+        assert!(!fwd);
+        // Pengirim lain dipertahankan (bagian perangkat dibuang) dan "diteruskan" terbaca.
+        let msg = balasan("oke", "halo", "62811:2@s.whatsapp.net", true);
+        let (q, fwd) = kutipan_dan_diteruskan(&msg, &saya);
+        assert_eq!(q.unwrap().sender, "62811@s.whatsapp.net");
+        assert!(fwd);
+        // Pesan tanpa konteks.
+        assert_eq!(kutipan_dan_diteruskan(&teks("polos"), &saya), (None, false));
+    }
+
+    #[test]
+    fn kutipan_pesan_media_memakai_penanda_media() {
+        let mut ctx = wa::ContextInfo::default();
+        let mut gambar = wa::Message::default();
+        gambar.image_message = MessageField::some(wa::message::ImageMessage::default());
+        ctx.quoted_message = MessageField::some(gambar);
+        let mut ext = wa::message::ExtendedTextMessage::default();
+        ext.text = Some("bagus".into());
+        ext.context_info = MessageField::some(ctx);
+        let mut msg = wa::Message::default();
+        msg.extended_text_message = MessageField::some(ext);
+        let (q, _) = kutipan_dan_diteruskan(&msg, &[]);
+        assert_eq!(q.unwrap().text, "[Gambar]");
+    }
+
+    #[test]
+    fn pesan_masuk_balasan_tersimpan_dengan_kutipan_di_model() {
+        let m = masuk_dm(
+            Jid::pn("62811"),
+            "R1",
+            10,
+            "Budi",
+            balasan("siap", "Rapat jam 9", "62899@s.whatsapp.net", true),
+        );
+        let hasil = inbound_to_new(&m, &["62899@s.whatsapp.net".to_owned()]).unwrap();
+        let p = &hasil.new.message;
+        assert_eq!(p.text, "siap");
+        assert_eq!(p.quote.as_ref().unwrap().sender, SENDER_SAYA);
+        assert!(p.forwarded);
+    }
+
+    fn protokol(
+        jenis: wa::message::protocol_message::Type,
+        id: &str,
+        baru: Option<&str>,
+    ) -> wa::Message {
+        let mut key = wa::MessageKey::default();
+        key.id = Some(id.into());
+        let mut proto = wa::message::ProtocolMessage::default();
+        proto.key = MessageField::some(key);
+        proto.r#type = Some(jenis);
+        if let Some(teks) = baru {
+            proto.edited_message = MessageField::some(wa::Message::text(teks));
+        }
+        let mut msg = wa::Message::default();
+        msg.protocol_message = MessageField::some(proto);
+        msg
+    }
+
+    #[test]
+    fn perintah_hapus_dan_edit_dikenali_dengan_arah_yang_benar() {
+        use wa::message::protocol_message::Type;
+        let hapus = masuk_dm(
+            Jid::pn("62811"),
+            "X1",
+            5,
+            "",
+            protokol(Type::REVOKE, "TARGET", None),
+        );
+        match inbound_aksi(&hapus, &[]) {
+            Some(Aksi::Hapus { id, from_me }) => {
+                assert_eq!((id.as_str(), from_me), ("TARGET", false))
+            }
+            lain => panic!("seharusnya Hapus: {lain:?}"),
+        }
+        let edit = masuk_dm(
+            Jid::pn("62811"),
+            "X2",
+            6,
+            "",
+            protokol(Type::MESSAGE_EDIT, "TARGET", Some("sudah benar")),
+        );
+        match inbound_aksi(&edit, &[]) {
+            Some(Aksi::Edit { id, text, .. }) => {
+                assert_eq!((id.as_str(), text.as_str()), ("TARGET", "sudah benar"))
+            }
+            lain => panic!("seharusnya Edit: {lain:?}"),
+        }
+        // Dari perangkat kita sendiri yang lain: targetnya pesan milik kita.
+        let mut info = MessageInfo::default();
+        info.source.chat = Jid::pn("62811");
+        info.source.sender = Jid::pn("62899");
+        info.source.is_from_me = true;
+        info.id = "X3".to_owned().into();
+        info.timestamp = Timestamp::from_secs(7).unwrap();
+        let sendiri = InboundMessage::builder()
+            .message(Arc::new(protokol(Type::REVOKE, "MILIKKU", None)))
+            .info(Arc::new(info))
+            .build();
+        assert!(matches!(
+            inbound_aksi(&sendiri, &[]),
+            Some(Aksi::Hapus { from_me: true, .. })
+        ));
+    }
+
+    #[test]
+    fn protokol_lain_atau_tanpa_kunci_diabaikan() {
+        use wa::message::protocol_message::Type;
+        let lain = masuk_dm(
+            Jid::pn("62811"),
+            "X4",
+            5,
+            "",
+            protokol(Type::EPHEMERAL_SETTING, "T", None),
+        );
+        assert!(inbound_aksi(&lain, &[]).is_none());
+        // Edit tanpa isi baru yang bisa dibaca tidak dianggap edit.
+        let edit_kosong = masuk_dm(
+            Jid::pn("62811"),
+            "X5",
+            5,
+            "",
+            protokol(Type::MESSAGE_EDIT, "T", None),
+        );
+        assert!(inbound_aksi(&edit_kosong, &[]).is_none());
+    }
+
+    #[test]
+    fn pesan_biasa_tetap_menjadi_aksi_baru() {
+        let m = masuk_dm(Jid::pn("62811"), "N1", 5, "Budi", teks("halo"));
+        assert!(matches!(inbound_aksi(&m, &[]), Some(Aksi::Baru(_))));
+    }
+
+    #[test]
+    fn aturan_status_dari_tanda_terima() {
+        use ReceiptType::*;
+        let s = |t: ReceiptType, grup, sendiri| status_dari_receipt(&t, grup, sendiri);
+        assert_eq!(s(Delivered, false, false), Some(MessageStatus::Sampai));
+        assert_eq!(s(Read, false, false), Some(MessageStatus::Dibaca));
+        assert_eq!(s(Played, false, false), Some(MessageStatus::Dibaca));
+        // Di grup, "dibaca" satu orang belum berarti semua: tidak jadi biru.
+        assert_eq!(s(Read, true, false), Some(MessageStatus::Sampai));
+        assert_eq!(s(Delivered, true, false), Some(MessageStatus::Sampai));
+        // Dari perangkat kita sendiri dan jenis lain: diabaikan.
+        assert_eq!(s(Read, false, true), None);
+        assert_eq!(s(Retry, false, false), None);
+        assert_eq!(s(Sender, false, false), None);
+    }
+
+    #[test]
+    fn status_pesan_keluar_dari_riwayat_dan_kutipan_riwayat() {
+        use wa::web_message_info::Status;
+        let mut conv = wa::Conversation::default();
+        conv.id = "62811@s.whatsapp.net".into();
+        let mut entri = Vec::new();
+        for (id, status) in [
+            ("a", Some(Status::SERVER_ACK)),
+            ("b", Some(Status::DELIVERY_ACK)),
+            ("c", Some(Status::READ)),
+            ("d", Some(Status::PLAYED)),
+            ("e", None),
+        ] {
+            let mut e = web_msg(id, true, 100, None, "teks");
+            if let Some(web) = e.message.as_option() {
+                let mut w = web.clone();
+                w.status = status;
+                e.message = MessageField::some(w);
+            }
+            entri.push(e);
+        }
+        // Pesan masuk berisi balasan yang mengutip pesan kita.
+        let mut balas = web_msg("f", false, 101, None, "x");
+        if let Some(web) = balas.message.as_option() {
+            let mut w = web.clone();
+            w.message = MessageField::some(balasan(
+                "setuju",
+                "usul saya",
+                "62899@s.whatsapp.net",
+                false,
+            ));
+            balas.message = MessageField::some(w);
+        }
+        entri.push(balas);
+        conv.messages = entri;
+        let mut sync = wa::HistorySync::default();
+        sync.conversations = vec![conv];
+        let hasil = import_history(&sync, &["62899@s.whatsapp.net".to_owned()]);
+        let status: Vec<_> = hasil
+            .messages
+            .iter()
+            .take(5)
+            .map(|m| m.message.status)
+            .collect();
+        assert_eq!(
+            status,
+            [
+                MessageStatus::Terkirim,
+                MessageStatus::Sampai,
+                MessageStatus::Dibaca,
+                MessageStatus::Dibaca,
+                MessageStatus::Terkirim
+            ]
+        );
+        let balasan_msg = &hasil.messages[5].message;
+        assert_eq!(balasan_msg.status, MessageStatus::Diterima);
+        assert_eq!(balasan_msg.quote.as_ref().unwrap().sender, SENDER_SAYA);
+        assert_eq!(balasan_msg.quote.as_ref().unwrap().text, "usul saya");
     }
 
     #[test]

@@ -23,14 +23,14 @@ Tampilannya sengaja dibuat mirip WhatsApp Desktop (tata letak dan warna tema gel
 
 - **Tautkan lewat QR**: kode QR tampil di jendela aplikasi. Sesi disimpan di SQLite lokal dan tersambung otomatis saat aplikasi dibuka lagi.
 - **Daftar chat** dari pesan masuk dan dari sinkronisasi riwayat ponsel (didukung pustaka lewat event `HistorySync`), dengan nama kontak atau subjek grup bila tersedia. Ada pencarian dan filter *Semua / Belum dibaca / Grup*. Semua grup yang Anda ikuti ikut terdaftar.
-- **Baca pesan teks** di chat pribadi dan grup (500 pesan terakhir per chat). Pesan media tampil sebagai penanda, mis. `[Gambar] keterangan`.
-- **Kirim teks** ke chat pribadi maupun grup. Enter mengirim, Shift+Enter baris baru. Status: mengirim, terkirim, atau gagal.
+- **Baca pesan** di chat pribadi dan grup (500 pesan terakhir per chat), dengan tampilan ala WhatsApp: balasan yang mengutip pesan asalnya, label *Diteruskan*, penanda *Diedit*, pesan yang dihapus ("Pesan ini telah dihapus"), format `*tebal*` `_miring_` `~coret~` `` `mono` ``, dan tautan hijau yang bisa diklik. Edit dan hapus dari pengirim ikut diterapkan. Pesan media tampil sebagai penanda, mis. `[Gambar] keterangan`.
+- **Kirim teks** ke chat pribadi maupun grup. Enter mengirim, Shift+Enter baris baru. Centang: jam (mengirim), satu centang (diterima server), dua centang (sampai di perangkat penerima), dua centang biru (dibaca, hanya di chat pribadi; di grup tidak dinaikkan karena tidak diketahui apakah semua anggota sudah membaca), atau tanda seru merah (gagal).
 - **Pesan tersimpan lokal** di SQLite, jadi tidak hilang saat aplikasi ditutup. Pesan masuk disimpan dulu sebelum pustaka mengirim konfirmasi ke server (lewat `InboundDurabilityHook`).
 - **Logout**: mencabut perangkat dari akun, lalu menghapus sesi dan riwayat lokal.
 
 ### Belum ada (batasan MVP)
 
-Mengirim atau melihat gambar, video, stiker, dokumen, dan pesan suara; membalas/mengedit/menghapus pesan; reaksi; centang baca/terkirim ke penerima (hanya "diterima server"); foto profil (avatar memakai siluet bawaan); memulai chat baru dengan nomor; panggilan; status; notifikasi desktop. Tombol lampiran, emoji, dan mikrofon di kotak ketik hanya hiasan agar tata letaknya sama.
+Mengirim atau melihat gambar, video, stiker, dokumen, dan pesan suara; membalas, mengedit, atau menghapus pesan dari aplikasi ini (balasan dari orang lain tampil, tetapi belum bisa dibuat); reaksi; foto profil (avatar memakai siluet bawaan); memulai chat baru dengan nomor; panggilan; Status; Saluran; Komunitas; chat yang diarsipkan; notifikasi desktop. Ikon-ikon itu dan tombol lampiran, emoji, serta mikrofon sudah digambar agar tata letaknya sama dengan WhatsApp, tetapi tampil redup dan belum berfungsi (tooltip-nya menyebut "belum tersedia"). Emoji tampil monokrom (egui belum mendukung emoji berwarna).
 
 ## Unduh dan jalankan (Windows 10/11, 64-bit)
 

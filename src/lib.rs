@@ -10,6 +10,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod chatview;
 pub mod convert;
 pub mod diag;
 pub mod events;
@@ -19,9 +20,11 @@ pub mod model;
 pub mod net;
 pub mod paths;
 pub mod qr;
+pub mod richtext;
 pub mod state;
 pub mod store;
 pub mod theme;
+pub mod titlebar;
 
 #[cfg(test)]
 pub mod testutil;

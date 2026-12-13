@@ -45,16 +45,21 @@ impl ChatKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MessageStatus {
     /// Pesan masuk.
+    #[default]
     Diterima,
     /// Pesan keluar, sedang dikirim ke server.
     Mengirim,
-    /// Pesan keluar, sudah diterima server.
+    /// Pesan keluar, sudah diterima server (satu centang).
     Terkirim,
     /// Pesan keluar, pengiriman gagal.
     Gagal,
+    /// Pesan keluar, sudah sampai di perangkat penerima (dua centang).
+    Sampai,
+    /// Pesan keluar, sudah dibaca penerima (dua centang biru).
+    Dibaca,
 }
 
 impl MessageStatus {
@@ -64,6 +69,8 @@ impl MessageStatus {
             Self::Mengirim => 1,
             Self::Terkirim => 2,
             Self::Gagal => 3,
+            Self::Sampai => 4,
+            Self::Dibaca => 5,
         }
     }
 
@@ -72,12 +79,22 @@ impl MessageStatus {
             1 => Self::Mengirim,
             2 => Self::Terkirim,
             3 => Self::Gagal,
+            4 => Self::Sampai,
+            5 => Self::Dibaca,
             _ => Self::Diterima,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Kutipan pesan yang dibalas.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Quote {
+    /// JID pengirim pesan yang dikutip, atau [`SENDER_SAYA`] bila milik sendiri.
+    pub sender: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatMessage {
     /// ID pesan dari WhatsApp. Hanya unik per (chat, pengirim).
     pub id: String,
@@ -91,6 +108,31 @@ pub struct ChatMessage {
     /// Detik sejak epoch Unix.
     pub timestamp: i64,
     pub status: MessageStatus,
+    /// Pesan yang dibalas, bila ini sebuah balasan.
+    pub quote: Option<Quote>,
+    pub forwarded: bool,
+    pub edited: bool,
+    /// Dihapus untuk semua orang; `text` dikosongkan.
+    pub deleted: bool,
+}
+
+/// Teks pengganti untuk pesan yang dihapus.
+pub const TEKS_DIHAPUS_MASUK: &str = "Pesan ini telah dihapus";
+pub const TEKS_DIHAPUS_SAYA: &str = "Anda menghapus pesan ini";
+
+impl ChatMessage {
+    /// Teks yang tampil di daftar chat untuk pesan ini.
+    pub fn preview(&self) -> String {
+        if self.deleted {
+            return if self.from_me {
+                TEKS_DIHAPUS_SAYA
+            } else {
+                TEKS_DIHAPUS_MASUK
+            }
+            .to_owned();
+        }
+        preview_text(&self.text, false)
+    }
 }
 
 /// Satu baris di daftar chat.
@@ -102,6 +144,11 @@ pub struct ChatSummary {
     pub last_timestamp: i64,
     pub preview: String,
     pub unread: u32,
+    /// ID pesan terakhir; dipakai untuk memperbarui centang di pratinjau.
+    pub last_id: String,
+    /// Pesan terakhir dikirim oleh kita (pratinjau diberi centang).
+    pub last_from_me: bool,
+    pub last_status: MessageStatus,
 }
 
 /// Dari mana sebuah nama berasal. Urutan menentukan prioritas: sumber yang
@@ -364,6 +411,7 @@ mod tests {
             text: "hai".into(),
             timestamp: 1,
             status: MessageStatus::Diterima,
+            ..Default::default()
         };
         assert_eq!(display_sender(&msg, &book), "Sari");
         book.offer("62811@s.whatsapp.net", "Sari Dewi", NameSource::Resmi);

@@ -7,19 +7,15 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
-use eframe::egui::epaint::PathShape;
-use eframe::egui::{
-    self, Align, Color32, CornerRadius, Layout, Margin, Pos2, RichText, Sense, Vec2, pos2, vec2,
-};
+use eframe::egui::{self, Align, Color32, Layout, Margin, Pos2, RichText, Sense, Vec2, pos2, vec2};
 
 use crate::backend::Backend;
+use crate::chatview;
 use crate::diag;
 use crate::events::{BackendEvent, Command};
 use crate::format;
 use crate::icons;
-use crate::model::{
-    ChatKind, ChatMessage, ChatSummary, MessageStatus, NameBook, display_sender, jid_user,
-};
+use crate::model::{ChatKind, ChatSummary, jid_user};
 use crate::qr::{QrModules, ZONA_TENANG};
 use crate::state::{AppState, ChatFilter, Effect, Phase};
 use crate::store::{SharedStore, lock_store};
@@ -31,6 +27,9 @@ pub const IKON_UKURAN: u32 = 128;
 
 /// Jumlah pesan terakhir yang dimuat saat membuka chat.
 pub const BATAS_PESAN: usize = 500;
+
+/// Fungsi penggambar ikon vektor dari [`crate::icons`].
+type GambarIkon = fn(&egui::Painter, Pos2, f32, Color32);
 
 const LEBAR_REL: f32 = 64.0;
 const TINGGI_BARIS_CHAT: f32 = 72.0;
@@ -50,6 +49,8 @@ pub struct ObrolanApp {
     /// Sejak kapan layar menunggu koneksi/QR (untuk menampilkan petunjuk bila lama).
     wait_started: Option<Instant>,
     data_dir: Option<PathBuf>,
+    /// Tema yang terakhir diterapkan ke bilah judul (`true` = gelap).
+    tema_bilah_judul: Option<bool>,
 }
 
 impl ObrolanApp {
@@ -71,6 +72,7 @@ impl ObrolanApp {
             jump_to_bottom: false,
             wait_started: None,
             data_dir: None,
+            tema_bilah_judul: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -536,34 +538,59 @@ impl ObrolanApp {
         let area = ui.max_rect();
         ui.allocate_rect(area, Sense::hover());
         let belum_dibaca = self.state.unread_chat_count();
+        let x = area.center().x;
+        let kotak =
+            |y: f32| egui::Rect::from_center_size(pos2(x, area.top() + y), vec2(44.0, 44.0));
+        let redup = pal.text_secondary.gamma_multiply(0.6);
 
-        // Tombol chat (selalu aktif karena hanya ada satu layar).
-        let tombol = egui::Rect::from_center_size(
-            pos2(area.center().x, area.top() + 38.0),
-            vec2(44.0, 44.0),
-        );
-        ui.painter().rect_filled(tombol, 22.0, pal.row_selected);
+        // Tab Chat: satu-satunya yang berfungsi, jadi selalu aktif.
+        let chat = kotak(38.0);
+        ui.painter().rect_filled(chat, 22.0, pal.row_selected);
         icons::chat(
             ui.painter(),
-            tombol.center(),
+            chat.center(),
             24.0,
             pal.text,
             pal.row_selected,
         );
+        ui.interact(chat, egui::Id::unique(("rel", "chat")), Sense::hover())
+            .on_hover_text("Chat");
         if belum_dibaca > 0 {
             badge(
                 ui.painter(),
                 pal,
-                pos2(tombol.right() - 2.0, tombol.top() + 4.0),
+                pos2(chat.right() - 2.0, chat.top() + 4.0),
                 belum_dibaca as u32,
             );
         }
 
-        // Tombol keluar di bawah.
-        let bawah = egui::Rect::from_center_size(
-            pos2(area.center().x, area.bottom() - 38.0),
-            vec2(44.0, 44.0),
+        // Tab lain belum ada di aplikasi ini: tampil redup agar susunannya sama
+        // dengan WhatsApp, dan tooltip-nya jujur.
+        let tab_lain: [(&str, GambarIkon, f32); 5] = [
+            ("Panggilan", icons::phone, 86.0),
+            ("Status", icons::status_ring, 134.0),
+            ("Saluran", icons::channels, 182.0),
+            ("Komunitas", icons::people, 230.0),
+            ("Diarsipkan", icons::archive, 308.0),
+        ];
+        for (nama, gambar, y) in tab_lain {
+            let r = kotak(y);
+            let resp = ui.interact(r, egui::Id::unique(("rel", nama)), Sense::hover());
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 22.0, pal.row_hover);
+            }
+            gambar(ui.painter(), r.center(), 24.0, redup);
+            resp.on_hover_text(format!("{nama}: belum tersedia di Obrolan"));
+        }
+        // Garis pemisah antara tab utama dan arsip, seperti di WhatsApp.
+        let y_garis = area.top() + 268.0;
+        ui.painter().line_segment(
+            [pos2(x - 14.0, y_garis), pos2(x + 14.0, y_garis)],
+            egui::Stroke::new(1.0, pal.divider),
         );
+
+        // Tombol keluar di bawah.
+        let bawah = egui::Rect::from_center_size(pos2(x, area.bottom() - 38.0), vec2(44.0, 44.0));
         let resp = ui
             .interact(bawah, egui::Id::unique(("rel", "keluar")), Sense::click())
             .on_hover_text("Keluar (logout)")
@@ -751,8 +778,30 @@ impl ObrolanApp {
             fg,
             open.kind == ChatKind::Group,
         );
+        // Ikon aksi di kanan, seperti WhatsApp. Belum berfungsi: tampil redup.
+        let redup = pal.text_secondary.gamma_multiply(0.6);
+        let aksi: [(&str, GambarIkon); 4] = [
+            ("Panggilan video", icons::video),
+            ("Panggilan suara", icons::phone),
+            ("Cari di chat", icons::search),
+            ("Menu chat", icons::dots_vertical),
+        ];
+        let mut kanan_aksi = rect.right() - 12.0;
+        for (nama, gambar) in aksi.into_iter().rev() {
+            let r = egui::Rect::from_center_size(
+                pos2(kanan_aksi - 20.0, rect.center().y),
+                vec2(40.0, 40.0),
+            );
+            let resp = ui.interact(r, egui::Id::unique(("header", nama)), Sense::hover());
+            if resp.hovered() {
+                painter.circle_filled(r.center(), 20.0, pal.row_hover);
+            }
+            gambar(&painter, r.center(), 22.0, redup);
+            resp.on_hover_text(format!("{nama}: belum tersedia di Obrolan"));
+            kanan_aksi -= 40.0;
+        }
         let x = rect.left() + 16.0 + 40.0 + 14.0;
-        let lebar = rect.right() - x - 16.0;
+        let lebar = kanan_aksi - x - 8.0;
         let (y_judul, y_anak) = if anak.is_some() {
             (-10.0, 11.0)
         } else {
@@ -852,7 +901,15 @@ impl ObrolanApp {
                                     p.from_me != msg.from_me || p.sender != msg.sender
                                 });
                             ui.add_space(if awal_rangkaian { 8.0 } else { 2.0 });
-                            message_row(ui, pal, names, msg, open.kind, awal_rangkaian, offset);
+                            chatview::message_row(
+                                ui,
+                                pal,
+                                names,
+                                msg,
+                                open.kind,
+                                awal_rangkaian,
+                                offset,
+                            );
                         }
                         ui.add_space(10.0);
                         if lompat {
@@ -990,7 +1047,14 @@ impl ObrolanApp {
 }
 
 impl eframe::App for ObrolanApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Samakan warna bilah judul Windows dengan tema (sekali, dan tiap tema berganti).
+        let gelap = ui.visuals().dark_mode;
+        if self.tema_bilah_judul != Some(gelap)
+            && crate::titlebar::terapkan(frame, &Palette::of(gelap))
+        {
+            self.tema_bilah_judul = Some(gelap);
+        }
         self.show(ui);
         // Cadangan bila ada kabar yang datang tanpa membangunkan UI.
         ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -1165,20 +1229,40 @@ fn chat_row(
         .galley(pos2(kiri, rect.top() + 12.0), galley_judul, pal.text);
 
     let ruang_lencana = if belum_dibaca { 34.0 } else { 0.0 };
-    let pratinjau = if chat.preview.is_empty() {
-        "Belum ada pesan"
+    let ada_pratinjau = !chat.preview.is_empty();
+    let pratinjau = if ada_pratinjau {
+        // Di grup, pesan terakhir kita diberi awalan "Anda:" (di chat pribadi cukup centang).
+        if chat.last_from_me && chat.kind == ChatKind::Group {
+            format!("Anda: {}", chat.preview)
+        } else {
+            chat.preview.clone()
+        }
     } else {
-        chat.preview.as_str()
+        "Belum ada pesan".to_owned()
     };
+    // Centang status untuk pesan terakhir yang kita kirim.
+    let ruang_centang = if ada_pratinjau && chat.last_from_me {
+        21.0
+    } else {
+        0.0
+    };
+    if ruang_centang > 0.0 {
+        chatview::gambar_centang(
+            ui.painter(),
+            pal,
+            chat.last_status,
+            pos2(kiri + 8.0, rect.top() + 48.0),
+        );
+    }
     let galley_pratinjau = satu_baris(
         ui,
-        pratinjau,
+        &pratinjau,
         theme::font(14.0),
         pal.text_secondary,
-        kanan - kiri - ruang_lencana,
+        kanan - kiri - ruang_lencana - ruang_centang,
     );
     ui.painter().galley(
-        pos2(kiri, rect.top() + 39.0),
+        pos2(kiri + ruang_centang, rect.top() + 39.0),
         galley_pratinjau,
         pal.text_secondary,
     );
@@ -1191,190 +1275,6 @@ fn chat_row(
         );
     }
     resp
-}
-
-/// Satu pesan di percakapan: gelembung, plus avatar pengirim di grup.
-fn message_row(
-    ui: &mut egui::Ui,
-    pal: &Palette,
-    names: &NameBook,
-    msg: &ChatMessage,
-    kind: ChatKind,
-    awal: bool,
-    offset: i32,
-) {
-    let grup_masuk = kind == ChatKind::Group && !msg.from_me;
-    let slot_avatar = if grup_masuk { 36.0 } else { 0.0 };
-    let maks = ((ui.available_width() - slot_avatar) * 0.78).clamp(200.0, 640.0);
-    if msg.from_me {
-        ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
-            bubble(ui, pal, names, msg, kind, awal, offset, maks);
-        });
-    } else {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if grup_masuk {
-                let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                if awal {
-                    let (bg, fg) = theme::avatar_colors(&msg.sender, pal.dark);
-                    icons::avatar(ui.painter(), rect.center(), 14.0, bg, fg, false);
-                }
-            }
-            bubble(ui, pal, names, msg, kind, awal, offset, maks);
-        });
-    }
-}
-
-/// Gelembung pesan. Teks bisa diseleksi/disalin; jam dan status digambar di
-/// sudut kanan bawah, di baris terakhir bila muat, kalau tidak di baris sendiri.
-#[allow(clippy::too_many_arguments)]
-fn bubble(
-    ui: &mut egui::Ui,
-    pal: &Palette,
-    names: &NameBook,
-    msg: &ChatMessage,
-    kind: ChatKind,
-    awal: bool,
-    offset: i32,
-    maks_luar: f32,
-) {
-    const PAD_X: f32 = 9.0;
-    const CELAH: f32 = 10.0;
-    let grup_masuk = kind == ChatKind::Group && !msg.from_me;
-    let warna_isi = if msg.from_me {
-        pal.bubble_out
-    } else {
-        pal.bubble_in
-    };
-    let maks_dalam = (maks_luar - 2.0 * PAD_X).max(80.0);
-
-    // Ukur dulu agar tahu apakah jam muat di baris terakhir.
-    let font_isi = theme::font(14.5);
-    let galley = ui
-        .painter()
-        .layout(msg.text.clone(), font_isi.clone(), pal.text, maks_dalam);
-    let galley_jam = ui.painter().layout_no_wrap(
-        format::clock(msg.timestamp, offset),
-        theme::font(11.5),
-        pal.text_secondary,
-    );
-    let lebar_meta = galley_jam.size().x + if msg.from_me { 6.0 + 15.0 } else { 0.0 };
-    let tinggi_meta = 14.0;
-    let lebar_baris_akhir = galley.rows.last().map_or(0.0, |r| r.rect().width());
-    let sebaris = lebar_baris_akhir + CELAH + lebar_meta <= maks_dalam;
-    let mut perlu = if sebaris {
-        galley.size().x.max(lebar_baris_akhir + CELAH + lebar_meta)
-    } else {
-        galley.size().x.max(lebar_meta)
-    };
-
-    let nama = grup_masuk.then(|| display_sender(msg, names));
-    let warna_nama = theme::sender_color(&msg.sender, pal.dark);
-    let galley_nama = nama.as_ref().map(|n| {
-        ui.painter()
-            .layout_no_wrap(n.clone(), theme::font_semibold(13.0), warna_nama)
-    });
-    if let Some(g) = &galley_nama {
-        perlu = perlu.max(g.size().x);
-    }
-    let perlu = perlu.min(maks_dalam);
-
-    // Sudut yang "menempel" ke pengirim pada pesan pertama dalam rangkaian.
-    let radius = match (awal, msg.from_me) {
-        (true, false) => CornerRadius {
-            nw: 0,
-            ne: 8,
-            sw: 8,
-            se: 8,
-        },
-        (true, true) => CornerRadius {
-            nw: 8,
-            ne: 0,
-            sw: 8,
-            se: 8,
-        },
-        (false, _) => CornerRadius::same(8),
-    };
-    let hasil = egui::Frame::new()
-        .fill(warna_isi)
-        .corner_radius(radius)
-        .inner_margin(Margin {
-            left: 9,
-            right: 9,
-            top: 6,
-            bottom: 5,
-        })
-        .show(ui, |ui| {
-            ui.set_max_width(maks_dalam);
-            ui.set_min_width(perlu);
-            // Isi gelembung selalu vertikal dan rata kiri, apa pun tata letak induknya
-            // (baris horizontal untuk pesan masuk, rata kanan untuk pesan keluar).
-            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                if let Some(n) = nama {
-                    ui.label(
-                        RichText::new(n)
-                            .font(theme::font_semibold(13.0))
-                            .color(warna_nama),
-                    );
-                }
-                let teks = ui.add(
-                    egui::Label::new(RichText::new(&msg.text).font(font_isi).color(pal.text))
-                        .selectable(true)
-                        .wrap(),
-                );
-                let kiri = teks.rect.left();
-                let mut bawah = teks.rect.bottom();
-                if !sebaris {
-                    ui.add_space(tinggi_meta);
-                    bawah = ui.min_rect().bottom();
-                }
-                let kanan = kiri + perlu;
-                let painter = ui.painter();
-                let y = bawah - tinggi_meta / 2.0 + 1.0;
-                let x_jam = kanan - lebar_meta;
-                painter.galley(
-                    pos2(x_jam, y - galley_jam.size().y / 2.0),
-                    galley_jam,
-                    pal.text_secondary,
-                );
-                if msg.from_me {
-                    let pusat = pos2(kanan - 7.5, y);
-                    match msg.status {
-                        MessageStatus::Mengirim => {
-                            icons::clock(painter, pusat, 14.0, pal.text_secondary)
-                        }
-                        MessageStatus::Gagal => icons::alert(painter, pusat, 15.0, pal.danger),
-                        MessageStatus::Terkirim | MessageStatus::Diterima => {
-                            icons::check(painter, pusat, 16.0, pal.text_secondary)
-                        }
-                    }
-                }
-            });
-        });
-
-    // Ekor kecil di sudut atas untuk pesan pertama dalam rangkaian.
-    if awal {
-        let r = hasil.response.rect;
-        let titik = if msg.from_me {
-            vec![
-                pos2(r.right() - 0.5, r.top()),
-                pos2(r.right() + 7.0, r.top()),
-                pos2(r.right() - 0.5, r.top() + 9.0),
-            ]
-        } else {
-            vec![
-                pos2(r.left() + 0.5, r.top()),
-                pos2(r.left() - 7.0, r.top()),
-                pos2(r.left() + 0.5, r.top() + 9.0),
-            ]
-        };
-        ui.painter().add(PathShape::convex_polygon(
-            titik,
-            warna_isi,
-            egui::Stroke::NONE,
-        ));
-    }
 }
 
 /// Membuka folder di pengelola berkas sistem (Explorer di Windows).
@@ -1411,7 +1311,7 @@ fn satu_baris(
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
-    use crate::model::{ChatMessage, NameSource};
+    use crate::model::{ChatMessage, MessageStatus, NameSource};
     use crate::store::{NewMessage, Store};
     use std::sync::Mutex;
 
@@ -1434,6 +1334,7 @@ mod tests {
             } else {
                 MessageStatus::Diterima
             },
+            ..Default::default()
         }
     }
 
@@ -1620,6 +1521,85 @@ mod tests {
         assert!(ada(&teks, "Budi Santoso"));
         app.search = "tidak ada yang cocok".into();
         assert!(ada(&gambar_teks(&mut app), "Tidak ada chat yang cocok"));
+    }
+
+    #[test]
+    fn semua_jenis_gelembung_tampil_tanpa_panik_dengan_tanda_yang_benar() {
+        use crate::model::Quote;
+        let mut app = app_online_dengan_data();
+        {
+            let mut store = lock_store(&app.store);
+            let chat = "62811@s.whatsapp.net";
+            let mut tambah =
+                |id: &str, ts: i64, teks: &str, saya: bool, ubah: &dyn Fn(&mut ChatMessage)| {
+                    let mut m = pesan(chat, id, ts, teks, saya);
+                    ubah(&mut m);
+                    store
+                        .insert_message(&NewMessage {
+                            message: m,
+                            kind: ChatKind::Direct,
+                            read: true,
+                        })
+                        .unwrap();
+                };
+            tambah("t1", 1000, "balasan saya", true, &|m| {
+                m.quote = Some(Quote {
+                    sender: "62811@s.whatsapp.net".into(),
+                    text: "pertanyaan awal".into(),
+                });
+                m.status = MessageStatus::Dibaca;
+            });
+            tambah("t2", 1001, "kabar dari grup", false, &|m| {
+                m.forwarded = true
+            });
+            tambah("t3", 1002, "", false, &|m| m.deleted = true);
+            tambah("t4", 1003, "anda hapus", true, &|m| m.deleted = true);
+            tambah("t5", 1004, "sudah *diperbaiki* ya", true, &|m| {
+                m.edited = true;
+                m.status = MessageStatus::Sampai;
+            });
+            tambah("t6", 1005, "cek https://contoh.com/a_b ya", false, &|_| {});
+            tambah("t7", 1006, "gagal kirim", true, &|m| {
+                m.status = MessageStatus::Gagal
+            });
+            tambah("t8", 1007, "masih jalan", true, &|m| {
+                m.status = MessageStatus::Mengirim
+            });
+        }
+        app.reload_from_store();
+        app.open_chat_by_id("62811@s.whatsapp.net");
+        for gelap in [true, false] {
+            let teks = gambar_teks_tema(&mut app, gelap);
+            assert!(ada(&teks, "balasan saya"));
+            assert!(ada(&teks, "pertanyaan awal"), "isi kutipan tampil");
+            assert!(ada(&teks, "Diteruskan"));
+            assert!(ada(&teks, "Pesan ini telah dihapus"));
+            assert!(ada(&teks, "Anda menghapus pesan ini"));
+            assert!(ada(&teks, "Diedit"));
+            assert!(
+                ada(&teks, "https://contoh.com/a_b"),
+                "tautan utuh, tidak terpecah oleh garis bawah"
+            );
+        }
+    }
+
+    #[test]
+    fn pratinjau_grup_pesan_sendiri_diberi_awalan_anda_dan_chat_pribadi_tidak() {
+        let mut app = app_online_dengan_data();
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "Anda: pagi juga"), "grup: awalan Anda");
+        // Chat pribadi terakhir dari lawan bicara: tanpa awalan.
+        assert!(ada(&teks, "Rapat jam 9 ya"));
+        assert!(!ada(&teks, "Anda: Rapat"));
+    }
+
+    #[test]
+    fn rel_menampilkan_tab_lain_sebagai_tidak_tersedia() {
+        // Tooltip hanya muncul saat dihover, jadi yang diperiksa: rel tergambar tanpa panik
+        // dan layar tetap berisi daftar chat.
+        let mut app = app_online_dengan_data();
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "Chat"));
     }
 
     #[test]

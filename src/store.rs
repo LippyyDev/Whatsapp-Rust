@@ -11,11 +11,21 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    ChatKind, ChatMessage, ChatSummary, MessageStatus, NameBook, NameSource, preview_text,
+    ChatId, ChatKind, ChatMessage, ChatSummary, MessageStatus, NameBook, NameSource, Quote,
     should_replace_name,
 };
 
-const VERSI_SKEMA: i64 = 1;
+const FLAG_DITERUSKAN: i64 = 1;
+const FLAG_DIEDIT: i64 = 2;
+const FLAG_DIHAPUS: i64 = 4;
+
+fn flags_dari(m: &ChatMessage) -> i64 {
+    (if m.forwarded { FLAG_DITERUSKAN } else { 0 })
+        | (if m.edited { FLAG_DIEDIT } else { 0 })
+        | (if m.deleted { FLAG_DIHAPUS } else { 0 })
+}
+
+const VERSI_SKEMA: i64 = 2;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -124,6 +134,17 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if versi < 2 {
+            // v2: balasan yang mengutip, penanda diteruskan/diedit/dihapus.
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN quote_sender TEXT;
+                 ALTER TABLE messages ADD COLUMN quote_text TEXT;
+                 ALTER TABLE messages ADD COLUMN flags INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -136,8 +157,9 @@ impl Store {
         {
             let mut insert = tx.prepare_cached(
                 "INSERT OR IGNORE INTO messages
-                    (chat_id, msg_id, sender, sender_name, from_me, body, ts, status, is_read)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    (chat_id, msg_id, sender, sender_name, from_me, body, ts, status, is_read,
+                     quote_sender, quote_text, flags)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             let mut chat = tx.prepare_cached(
                 "INSERT INTO chats(id, kind, last_ts, preview) VALUES (?1, ?2, ?3, ?4)
@@ -159,13 +181,16 @@ impl Store {
                     m.timestamp,
                     m.status.code(),
                     item.read,
+                    m.quote.as_ref().map(|q| q.sender.as_str()),
+                    m.quote.as_ref().map(|q| q.text.as_str()),
+                    flags_dari(m),
                 ])?;
                 if n == 1 {
                     chat.execute(params![
                         m.chat_id,
                         item.kind.code(),
                         m.timestamp,
-                        preview_text(&m.text, m.from_me),
+                        m.preview(),
                     ])?;
                 }
                 baru.push(n == 1);
@@ -194,6 +219,82 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Menaikkan status pesan keluar menurut tanda terima: terkirim -> sampai
+    /// -> dibaca. Tidak pernah menurunkan dan tidak menyentuh pesan gagal.
+    /// Dicari lewat ID pesan saja (unik untuk kiriman kita) karena alamat chat
+    /// di tanda terima bisa berbeda bentuk (nomor vs LID). Mengembalikan chat
+    /// yang berubah.
+    pub fn advance_status(&self, msg_id: &str, target: MessageStatus) -> StoreResult<Vec<ChatId>> {
+        let dari: &[MessageStatus] = match target {
+            MessageStatus::Sampai => &[MessageStatus::Mengirim, MessageStatus::Terkirim],
+            MessageStatus::Dibaca => &[
+                MessageStatus::Mengirim,
+                MessageStatus::Terkirim,
+                MessageStatus::Sampai,
+            ],
+            _ => return Ok(Vec::new()),
+        };
+        let daftar: Vec<String> = dari.iter().map(|s| s.code().to_string()).collect();
+        let sql = format!(
+            "UPDATE messages SET status = ?1
+             WHERE msg_id = ?2 AND from_me = 1 AND status IN ({})
+             RETURNING chat_id",
+            daftar.join(",")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![target.code(), msg_id], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Menandai pesan sebagai dihapus untuk semua orang. Isinya dikosongkan.
+    /// Mengembalikan chat yang terpengaruh.
+    pub fn mark_deleted(&mut self, msg_id: &str, from_me: bool) -> StoreResult<Vec<ChatId>> {
+        let tx = self.conn.transaction()?;
+        let chats: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "UPDATE messages SET body = '', flags = flags | ?3,
+                        quote_sender = NULL, quote_text = NULL
+                 WHERE msg_id = ?1 AND from_me = ?2
+                 RETURNING chat_id",
+            )?;
+            let rows = stmt.query_map(params![msg_id, from_me, FLAG_DIHAPUS], |r| r.get(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for chat in &chats {
+            refresh_preview(&tx, chat)?;
+        }
+        tx.commit()?;
+        Ok(chats)
+    }
+
+    /// Mengganti isi pesan karena diedit pengirimnya. Pesan yang sudah dihapus
+    /// tidak diubah. Mengembalikan chat yang terpengaruh.
+    pub fn apply_edit(
+        &mut self,
+        msg_id: &str,
+        from_me: bool,
+        teks_baru: &str,
+    ) -> StoreResult<Vec<ChatId>> {
+        let tx = self.conn.transaction()?;
+        let chats: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "UPDATE messages SET body = ?3, flags = flags | ?4
+                 WHERE msg_id = ?1 AND from_me = ?2 AND flags & ?5 = 0
+                 RETURNING chat_id",
+            )?;
+            let rows = stmt.query_map(
+                params![msg_id, from_me, teks_baru, FLAG_DIEDIT, FLAG_DIHAPUS],
+                |r| r.get(0),
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for chat in &chats {
+            refresh_preview(&tx, chat)?;
+        }
+        tx.commit()?;
+        Ok(chats)
+    }
+
     /// Pesan keluar yang masih berstatus "mengirim" saat aplikasi dibuka lagi
     /// tidak akan pernah selesai (prosesnya sudah mati); tandai sebagai gagal.
     pub fn fail_stuck_sending(&self) -> StoreResult<usize> {
@@ -217,7 +318,13 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT c.id, c.kind, c.last_ts, c.preview,
                     (SELECT COUNT(*) FROM messages m
-                      WHERE m.chat_id = c.id AND m.is_read = 0 AND m.from_me = 0)
+                      WHERE m.chat_id = c.id AND m.is_read = 0 AND m.from_me = 0),
+                    (SELECT m.msg_id FROM messages m WHERE m.chat_id = c.id
+                      ORDER BY m.ts DESC, m.rowid DESC LIMIT 1),
+                    (SELECT m.from_me FROM messages m WHERE m.chat_id = c.id
+                      ORDER BY m.ts DESC, m.rowid DESC LIMIT 1),
+                    (SELECT m.status FROM messages m WHERE m.chat_id = c.id
+                      ORDER BY m.ts DESC, m.rowid DESC LIMIT 1)
              FROM chats c
              ORDER BY c.last_ts DESC, c.id ASC",
         )?;
@@ -228,6 +335,9 @@ impl Store {
                 last_timestamp: r.get(2)?,
                 preview: r.get(3)?,
                 unread: r.get::<_, i64>(4)?.max(0) as u32,
+                last_id: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                last_from_me: r.get::<_, Option<bool>>(6)?.unwrap_or(false),
+                last_status: MessageStatus::from_code(r.get::<_, Option<i64>>(7)?.unwrap_or(0)),
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -236,7 +346,8 @@ impl Store {
     /// `limit` pesan terakhir sebuah chat, urut dari yang terlama.
     pub fn load_messages(&self, chat_id: &str, limit: usize) -> StoreResult<Vec<ChatMessage>> {
         let mut stmt = self.conn.prepare(
-            "SELECT msg_id, sender, sender_name, from_me, body, ts, status
+            "SELECT msg_id, sender, sender_name, from_me, body, ts, status,
+                    quote_sender, quote_text, flags
              FROM messages WHERE chat_id = ?1
              ORDER BY ts DESC, rowid DESC LIMIT ?2",
         )?;
@@ -250,6 +361,16 @@ impl Store {
                 text: r.get(4)?,
                 timestamp: r.get(5)?,
                 status: MessageStatus::from_code(r.get(6)?),
+                quote: match (
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                ) {
+                    (Some(sender), Some(text)) => Some(Quote { sender, text }),
+                    _ => None,
+                },
+                forwarded: r.get::<_, i64>(9)? & FLAG_DITERUSKAN != 0,
+                edited: r.get::<_, i64>(9)? & FLAG_DIEDIT != 0,
+                deleted: r.get::<_, i64>(9)? & FLAG_DIHAPUS != 0,
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
@@ -331,6 +452,34 @@ impl Store {
     }
 }
 
+/// Menghitung ulang pratinjau chat dari pesan terakhirnya (setelah pesan
+/// dihapus atau diedit).
+fn refresh_preview(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> rusqlite::Result<()> {
+    let terakhir: Option<ChatMessage> = tx
+        .query_row(
+            "SELECT body, from_me, flags FROM messages WHERE chat_id = ?1
+             ORDER BY ts DESC, rowid DESC LIMIT 1",
+            params![chat_id],
+            |r| {
+                let flags: i64 = r.get(2)?;
+                Ok(ChatMessage {
+                    text: r.get(0)?,
+                    from_me: r.get(1)?,
+                    deleted: flags & FLAG_DIHAPUS != 0,
+                    ..Default::default()
+                })
+            },
+        )
+        .optional()?;
+    if let Some(pesan) = terakhir {
+        tx.execute(
+            "UPDATE chats SET preview = ?2 WHERE id = ?1",
+            params![chat_id, pesan.preview()],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,6 +500,7 @@ mod tests {
                 } else {
                     MessageStatus::Diterima
                 },
+                ..Default::default()
             },
             kind: ChatKind::from_jid(chat).unwrap(),
             read: dari_saya,
@@ -429,11 +579,158 @@ mod tests {
     }
 
     #[test]
-    fn pratinjau_pesan_sendiri_diberi_awalan() {
+    fn pratinjau_pesan_sendiri_menyimpan_isi_dan_penanda_terakhir() {
         let mut s = Store::open_in_memory().unwrap();
         s.insert_message(&pesan(BUDI, "a", 10, "halo", true))
             .unwrap();
-        assert_eq!(s.load_chats().unwrap()[0].preview, "Anda: halo");
+        let chat = &s.load_chats().unwrap()[0];
+        assert_eq!(chat.preview, "halo");
+        assert!(chat.last_from_me);
+        assert_eq!(chat.last_id, "a");
+        assert_eq!(chat.last_status, MessageStatus::Terkirim);
+    }
+
+    #[test]
+    fn kutipan_diteruskan_dan_penanda_tersimpan_dan_terbaca_lagi() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut item = pesan(BUDI, "a", 10, "setuju", false);
+        item.message.quote = Some(Quote {
+            sender: "me".into(),
+            text: "Besok jadi?".into(),
+        });
+        item.message.forwarded = true;
+        s.insert_message(&item).unwrap();
+        let muat = &s.load_messages(BUDI, 10).unwrap()[0];
+        assert_eq!(
+            muat.quote,
+            Some(Quote {
+                sender: "me".into(),
+                text: "Besok jadi?".into()
+            })
+        );
+        assert!(muat.forwarded && !muat.edited && !muat.deleted);
+    }
+
+    #[test]
+    fn centang_naik_bertahap_dan_tidak_pernah_turun() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "halo", true))
+            .unwrap();
+        let status = |s: &Store| s.load_messages(BUDI, 5).unwrap()[0].status;
+        assert_eq!(
+            s.advance_status("a", MessageStatus::Sampai).unwrap(),
+            vec![BUDI.to_owned()]
+        );
+        assert_eq!(status(&s), MessageStatus::Sampai);
+        assert_eq!(
+            s.advance_status("a", MessageStatus::Dibaca).unwrap().len(),
+            1
+        );
+        assert_eq!(status(&s), MessageStatus::Dibaca);
+        // Tanda terima "sampai" yang datang terlambat tidak menurunkan.
+        assert!(
+            s.advance_status("a", MessageStatus::Sampai)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(status(&s), MessageStatus::Dibaca);
+        // ID yang tidak dikenal atau pesan masuk tidak berubah.
+        assert!(
+            s.advance_status("tidak-ada", MessageStatus::Dibaca)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn centang_tidak_menyentuh_pesan_gagal_atau_masuk() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut gagal = pesan(BUDI, "g", 10, "x", true);
+        gagal.message.status = MessageStatus::Gagal;
+        s.insert_message(&gagal).unwrap();
+        s.insert_message(&pesan(BUDI, "m", 11, "masuk", false))
+            .unwrap();
+        assert!(
+            s.advance_status("g", MessageStatus::Dibaca)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            s.advance_status("m", MessageStatus::Dibaca)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn pesan_dihapus_dikosongkan_dan_pratinjau_diperbarui() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "rahasia", false))
+            .unwrap();
+        assert_eq!(s.mark_deleted("a", false).unwrap(), vec![BUDI.to_owned()]);
+        let muat = &s.load_messages(BUDI, 5).unwrap()[0];
+        assert!(muat.deleted);
+        assert_eq!(muat.text, "");
+        assert_eq!(
+            s.load_chats().unwrap()[0].preview,
+            "Pesan ini telah dihapus"
+        );
+        // Idempoten, dan pesan milik pihak lain (from_me berbeda) tidak tersentuh.
+        assert_eq!(s.mark_deleted("a", false).unwrap().len(), 1);
+        assert!(s.mark_deleted("a", true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pesan_diedit_berganti_isi_diberi_tanda_dan_pratinjau_ikut() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "salah ketik", false))
+            .unwrap();
+        s.apply_edit("a", false, "benar").unwrap();
+        let muat = &s.load_messages(BUDI, 5).unwrap()[0];
+        assert_eq!(muat.text, "benar");
+        assert!(muat.edited);
+        assert_eq!(s.load_chats().unwrap()[0].preview, "benar");
+        // Pesan yang sudah dihapus tidak bisa dihidupkan lewat edit.
+        s.mark_deleted("a", false).unwrap();
+        assert!(s.apply_edit("a", false, "hidup lagi").unwrap().is_empty());
+        assert!(s.load_messages(BUDI, 5).unwrap()[0].deleted);
+    }
+
+    #[test]
+    fn database_skema_v1_dimigrasi_tanpa_kehilangan_data() {
+        let dir = TempDir::new("store-migrasi");
+        let path = dir.path().join("riwayat.db");
+        {
+            // Persis skema v1 yang dipakai versi sebelumnya.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE chats(id TEXT PRIMARY KEY, kind INTEGER NOT NULL,
+                     last_ts INTEGER NOT NULL DEFAULT 0, preview TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE messages(chat_id TEXT NOT NULL, msg_id TEXT NOT NULL,
+                     sender TEXT NOT NULL, sender_name TEXT, from_me INTEGER NOT NULL,
+                     body TEXT NOT NULL, ts INTEGER NOT NULL, status INTEGER NOT NULL,
+                     is_read INTEGER NOT NULL DEFAULT 1, UNIQUE(chat_id, sender, msg_id));
+                 CREATE TABLE names(jid TEXT PRIMARY KEY, name TEXT NOT NULL, rank INTEGER NOT NULL);
+                 INSERT INTO chats VALUES ('62811@s.whatsapp.net', 0, 10, 'Anda: lama');
+                 INSERT INTO messages VALUES ('62811@s.whatsapp.net','m1','me',NULL,1,'lama',10,2,1);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let mut s = Store::open(&path).unwrap();
+        let lama = &s.load_messages(BUDI, 5).unwrap()[0];
+        assert_eq!(lama.text, "lama");
+        assert!(lama.quote.is_none() && !lama.forwarded && !lama.deleted);
+        // Kolom baru bisa dipakai setelah migrasi, dan membuka ulang tidak mengulang migrasi.
+        let mut baru = pesan(BUDI, "m2", 20, "baru", false);
+        baru.message.quote = Some(Quote {
+            sender: "me".into(),
+            text: "lama".into(),
+        });
+        s.insert_message(&baru).unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.load_messages(BUDI, 5).unwrap().len(), 2);
     }
 
     #[test]

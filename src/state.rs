@@ -6,7 +6,6 @@
 use crate::events::BackendEvent;
 use crate::model::{
     ChatId, ChatKind, ChatMessage, ChatSummary, MessageStatus, NameBook, display_title,
-    preview_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,13 +245,16 @@ impl AppState {
     fn on_message(&mut self, message: ChatMessage, kind: ChatKind, effects: &mut Vec<Effect>) {
         let is_open = self.open.as_ref().is_some_and(|o| o.id == message.chat_id);
         let unread_delta = u32::from(!message.from_me && !is_open);
-        let preview = preview_text(&message.text, message.from_me);
+        let preview = message.preview();
 
         match self.chats.iter_mut().find(|c| c.id == message.chat_id) {
             Some(chat) => {
                 if message.timestamp >= chat.last_timestamp {
                     chat.last_timestamp = message.timestamp;
                     chat.preview = preview;
+                    chat.last_id = message.id.clone();
+                    chat.last_from_me = message.from_me;
+                    chat.last_status = message.status;
                 }
                 chat.unread += unread_delta;
             }
@@ -262,6 +264,9 @@ impl AppState {
                 last_timestamp: message.timestamp,
                 preview,
                 unread: unread_delta,
+                last_id: message.id.clone(),
+                last_from_me: message.from_me,
+                last_status: message.status,
             }),
         }
         self.sort_chats();
@@ -284,6 +289,14 @@ impl AppState {
                 .find(|m| m.from_me && m.id == msg_id)
         {
             msg.status = status;
+        }
+        // Centang di pratinjau daftar chat ikut berubah bila ini pesan terakhirnya.
+        if let Some(chat) = self
+            .chats
+            .iter_mut()
+            .find(|c| c.id == chat_id && c.last_from_me && c.last_id == msg_id)
+        {
+            chat.last_status = status;
         }
     }
 }
@@ -324,6 +337,7 @@ mod tests {
             } else {
                 MessageStatus::Diterima
             },
+            ..Default::default()
         }
     }
 
@@ -477,7 +491,35 @@ mod tests {
         let mut s = AppState::new();
         masuk(&mut s, msg(BUDI, "a", 10, "halo", true));
         assert_eq!(s.chats[0].unread, 0);
-        assert_eq!(s.chats[0].preview, "Anda: halo");
+        // Awalan "Anda:" dipasang oleh tampilan; yang disimpan hanya isinya.
+        assert_eq!(s.chats[0].preview, "halo");
+        assert!(s.chats[0].last_from_me);
+        assert_eq!(s.chats[0].last_id, "a");
+    }
+
+    #[test]
+    fn centang_pratinjau_mengikuti_status_pesan_terakhir_saja() {
+        let mut s = AppState::new();
+        let mut kirim = msg(BUDI, "k1", 10, "halo", true);
+        kirim.status = MessageStatus::Terkirim;
+        masuk(&mut s, kirim);
+        assert_eq!(s.chats[0].last_status, MessageStatus::Terkirim);
+        // Status pesan lain di chat yang sama tidak mengubah centang pratinjau.
+        s.apply(BackendEvent::StatusChanged {
+            chat_id: BUDI.into(),
+            msg_id: "lain".into(),
+            status: MessageStatus::Dibaca,
+        });
+        assert_eq!(s.chats[0].last_status, MessageStatus::Terkirim);
+        s.apply(BackendEvent::StatusChanged {
+            chat_id: BUDI.into(),
+            msg_id: "k1".into(),
+            status: MessageStatus::Dibaca,
+        });
+        assert_eq!(s.chats[0].last_status, MessageStatus::Dibaca);
+        // Pesan masuk baru menggantikan penanda "terakhir dari kita".
+        masuk(&mut s, msg(BUDI, "m2", 20, "balasan", false));
+        assert!(!s.chats[0].last_from_me);
     }
 
     #[test]
@@ -629,6 +671,9 @@ mod tests {
             last_timestamp: 5,
             preview: "x".into(),
             unread: 3,
+            last_id: "b".into(),
+            last_from_me: false,
+            last_status: MessageStatus::Diterima,
         }];
         s.load_snapshot(
             chats,

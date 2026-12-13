@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use obrolan::app::ObrolanApp;
 use obrolan::events::BackendEvent;
-use obrolan::model::{ChatKind, ChatMessage, MessageStatus, NameSource};
+use obrolan::model::{ChatKind, ChatMessage, MessageStatus, NameSource, Quote};
 use obrolan::store::{NewMessage, SharedStore, Store};
 
 const BUDI: &str = "62811000111@s.whatsapp.net";
@@ -39,6 +39,7 @@ fn pesan(
             } else {
                 MessageStatus::Diterima
             },
+            ..Default::default()
         },
         kind: ChatKind::from_jid(chat).unwrap(),
         read: saya,
@@ -141,6 +142,63 @@ fn data_contoh() -> SharedStore {
             false,
         ),
     ];
+    // Variasi gelembung untuk memeriksa tampilan: kutipan, diteruskan, tautan,
+    // format, diedit, dihapus, dan tiap tingkat centang.
+    let variasi = |id: &str, ts: i64, teks: &str, saya: bool, ubah: &dyn Fn(&mut ChatMessage)| {
+        let mut n = pesan(
+            BUDI,
+            id,
+            if saya { "me" } else { BUDI },
+            Some("Budi"),
+            ts,
+            teks,
+            saya,
+        );
+        ubah(&mut n.message);
+        n
+    };
+    let mut batch = batch;
+    batch.push(variasi(
+        "v1",
+        sekarang - 90 * m,
+        "Setuju, nanti saya kabari ya",
+        true,
+        &|m| {
+            m.status = MessageStatus::Dibaca;
+            m.quote = Some(Quote {
+                sender: BUDI.into(),
+                text: "Besok jadi ketemu? Kalau jadi, kabari jam berapa kira-kira bisa.".into(),
+            });
+        },
+    ));
+    batch.push(variasi("v2", sekarang - 80 * m, "Ini *pengumuman penting* dari kampus, _harap dibaca_. Info lengkap: https://contoh.ac.id/info/semester_baru", false, &|m| m.forwarded = true));
+    batch.push(variasi(
+        "v3",
+        sekarang - 70 * m,
+        "Pesan yang tadi salah ketik",
+        false,
+        &|m| m.deleted = true,
+    ));
+    batch.push(variasi(
+        "v4",
+        sekarang - 60 * m,
+        "Rapat dipindah ke jam 10, sudah *diperbaiki* ya",
+        true,
+        &|m| {
+            m.edited = true;
+            m.status = MessageStatus::Sampai;
+        },
+    ));
+    batch.push(variasi("v5", sekarang - 50 * m, "oke", true, &|m| {
+        m.status = MessageStatus::Terkirim
+    }));
+    batch.push(variasi(
+        "v6",
+        sekarang - 45 * m,
+        "Pesan ini dihapus",
+        true,
+        &|m| m.deleted = true,
+    ));
     store.insert_batch(&batch).unwrap();
     store
         .offer_name(BUDI, "Budi Santoso", NameSource::Resmi)

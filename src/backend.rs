@@ -119,6 +119,33 @@ struct Shared {
     logged_out: AtomicBool,
     /// Detik Unix terakhir kali daftar grup dimuat; mencegah permintaan berulang.
     last_group_refresh: AtomicI64,
+    /// JID akun kita sendiri (nomor dan LID, tanpa bagian perangkat), untuk
+    /// mengenali kutipan pesan sendiri.
+    own: std::sync::Mutex<Vec<String>>,
+}
+
+impl Shared {
+    fn own_ids(&self) -> Vec<String> {
+        self.own
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn refresh_own(&self, client: &Client) {
+        let device = client.persistence_manager().get_device_snapshot();
+        let mut ids = Vec::new();
+        for jid in [device.pn.as_ref(), device.lid.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            ids.push(jid.to_non_ad_string());
+        }
+        *self
+            .own
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ids;
+    }
 }
 
 fn now_secs() -> i64 {
@@ -158,22 +185,48 @@ fn announce_names(store: &Store, emit: &Emitter, offers: Vec<NameOffer>) -> Stor
 /// Menyimpan pesan masuk dan mengabari UI untuk yang benar-benar baru.
 /// Idempoten, jadi aman dipanggil dari hook maupun dari event.
 async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Result<(), String> {
-    let converted: Vec<_> = batch.iter().filter_map(convert::inbound_to_new).collect();
-    if converted.is_empty() {
+    let own = shared.own_ids();
+    let aksi: Vec<convert::Aksi> = batch
+        .iter()
+        .filter_map(|m| convert::inbound_aksi(m, &own))
+        .collect();
+    if aksi.is_empty() {
         return Ok(());
     }
-    let items: Vec<NewMessage> = converted.iter().map(|c| c.new.clone()).collect();
-    let names: Vec<NameOffer> = converted.into_iter().filter_map(|c| c.name).collect();
+    let mut baru = Vec::new();
+    let mut mutasi = Vec::new();
+    for a in aksi {
+        match a {
+            convert::Aksi::Baru(inbound) => baru.push(inbound),
+            lain => mutasi.push(lain),
+        }
+    }
+    let items: Vec<NewMessage> = baru.iter().map(|c| c.new.clone()).collect();
+    let names: Vec<NameOffer> = baru.into_iter().filter_map(|c| c.name).collect();
     let emit = shared.emit.clone();
 
-    let fresh_items = db(&shared.store, move |store| {
+    let (fresh_items, ada_perubahan) = db(&shared.store, move |store| {
         let fresh = store.insert_batch(&items)?;
         announce_names(store, &emit, names)?;
-        Ok(items
+        // Hapus/edit dijalankan setelah penyisipan agar yang datang dalam satu
+        // batch dengan pesannya tetap berlaku. Keduanya idempoten.
+        let mut ada_perubahan = false;
+        for aksi in mutasi {
+            let chats = match aksi {
+                convert::Aksi::Hapus { id, from_me } => store.mark_deleted(&id, from_me)?,
+                convert::Aksi::Edit { id, from_me, text } => {
+                    store.apply_edit(&id, from_me, &text)?
+                }
+                convert::Aksi::Baru(_) => Vec::new(),
+            };
+            ada_perubahan |= !chats.is_empty();
+        }
+        let baru_disimpan = items
             .into_iter()
             .zip(fresh)
             .filter_map(|(item, is_new)| is_new.then_some(item))
-            .collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        Ok((baru_disimpan, ada_perubahan))
     })
     .await?;
 
@@ -183,7 +236,51 @@ async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Resu
             kind: item.kind,
         });
     }
+    if ada_perubahan {
+        shared.emit.emit(BackendEvent::Reload);
+    }
     Ok(())
+}
+
+/// Menaikkan centang pesan keluar menurut tanda terima dan mengabari UI.
+async fn proses_receipt(
+    shared: &Arc<Shared>,
+    receipt: &whatsapp_rust::wacore::types::events::Receipt,
+) {
+    let Some(status) = convert::status_dari_receipt(
+        &receipt.r#type,
+        receipt.source.is_group,
+        receipt.source.is_from_me,
+    ) else {
+        return;
+    };
+    let ids: Vec<String> = receipt
+        .message_ids
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    let hasil = db(&shared.store, move |store| {
+        let mut berubah = Vec::new();
+        for id in ids {
+            for chat in store.advance_status(&id, status)? {
+                berubah.push((chat, id.clone()));
+            }
+        }
+        Ok(berubah)
+    })
+    .await;
+    match hasil {
+        Ok(berubah) => {
+            for (chat_id, msg_id) in berubah {
+                shared.emit.emit(BackendEvent::StatusChanged {
+                    chat_id,
+                    msg_id,
+                    status,
+                });
+            }
+        }
+        Err(e) => log::warn!("gagal menyimpan tanda terima: {e}"),
+    }
 }
 
 /// Hook durabilitas: pustaka menunda ack sampai fungsi ini mengembalikan `Ok`.
@@ -227,6 +324,7 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
         Event::Connected(_) => {
             log::info!("tersambung ke WhatsApp");
             crate::diag::hapus_galat();
+            shared.refresh_own(&client);
             emit.emit(BackendEvent::Connected);
             refresh_groups(shared.clone(), client);
         }
@@ -278,6 +376,7 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
                 log::warn!("gagal menyimpan pesan: {e}");
             }
         }
+        Event::Receipt(receipt) => proses_receipt(&shared, receipt).await,
         Event::HistorySync(lazy) => import_history(&shared, (**lazy).clone()).await,
         _ => {}
     }
@@ -325,11 +424,12 @@ fn refresh_groups(shared: Arc<Shared>, client: Arc<Client>) {
 async fn import_history(shared: &Arc<Shared>, lazy: LazyHistory) {
     let progress = lazy.progress();
     let store = shared.store.clone();
+    let own = shared.own_ids();
     let result = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
         let Some(sync) = lazy.get() else {
             return Err("sebagian riwayat dari ponsel tidak bisa dibaca".to_owned());
         };
-        let import = convert::import_history(sync);
+        let import = convert::import_history(sync, &own);
         let mut guard = lock_store(&store);
         let mut baru = 0;
         for chunk in import.messages.chunks(UKURAN_BATCH_RIWAYAT) {
@@ -504,6 +604,7 @@ async fn run_session(
         emit: emit.clone(),
         logged_out: AtomicBool::new(false),
         last_group_refresh: AtomicI64::new(0),
+        own: std::sync::Mutex::new(Vec::new()),
     });
 
     let bot = match build_bot(dirs, &shared).await {
@@ -511,6 +612,7 @@ async fn run_session(
         Err(message) => return after_fatal(dirs, store, emit, commands, message).await,
     };
     let client = bot.client();
+    shared.refresh_own(&client);
     let paired = client
         .persistence_manager()
         .get_device_snapshot()
@@ -631,6 +733,7 @@ async fn queue_send(
         text: text.clone(),
         timestamp: now_secs(),
         status: MessageStatus::Mengirim,
+        ..Default::default()
     };
     let item = NewMessage {
         message: message.clone(),
@@ -708,6 +811,7 @@ mod tests {
                 emit,
                 logged_out: AtomicBool::new(false),
                 last_group_refresh: AtomicI64::new(0),
+                own: std::sync::Mutex::new(Vec::new()),
             }),
             rx,
         )
@@ -796,6 +900,7 @@ mod tests {
                     text: "rahasia".into(),
                     timestamp: 1,
                     status: MessageStatus::Diterima,
+                    ..Default::default()
                 },
                 kind: ChatKind::Direct,
                 read: false,
