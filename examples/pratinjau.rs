@@ -84,7 +84,7 @@ fn data_contoh() -> SharedStore {
             "me",
             None,
             sekarang - 2 * h,
-            "Mantap 👍\nJangan lupa chargernya",
+            "Mantap 👍😂🔥❤️\nJangan lupa chargernya 🙏",
             true,
         ),
         pesan(
@@ -102,13 +102,13 @@ fn data_contoh() -> SharedStore {
             "62822000222@s.whatsapp.net",
             Some("Sari"),
             sekarang - 40 * m,
-            "Selamat pagi semuanya",
+            "Selamat pagi semuanya ☀️😊",
             false,
         ),
         pesan(
             GRUP,
             "g2",
-            "62833000333@s.whatsapp.net",
+            "180000000000001@lid",
             Some("Andi"),
             sekarang - 30 * m,
             "Pagi! Ada yang tahu rapat dimulai jam berapa?",
@@ -133,9 +133,9 @@ fn data_contoh() -> SharedStore {
             false,
         ),
         pesan(
-            "62844000444@s.whatsapp.net",
+            "6285712345678@s.whatsapp.net",
             "x1",
-            "62844000444@s.whatsapp.net",
+            "6285712345678@s.whatsapp.net",
             None,
             sekarang - 8 * 86400,
             "[Gambar] foto liburan",
@@ -205,6 +205,14 @@ fn data_contoh() -> SharedStore {
         .unwrap();
     store
         .offer_name(GRUP, "Tim Proyek Kantor", NameSource::Resmi)
+        .unwrap();
+    // Sari tersimpan di kontak; Andi bukan kontak dan hanya dikenal lewat LID
+    // yang nomornya sudah dipetakan, jadi tampil "+62 813-… ~Andi".
+    store
+        .offer_name("62822000222@s.whatsapp.net", "Sari", NameSource::Resmi)
+        .unwrap();
+    store
+        .offer_alias("180000000000001@lid", "6281398765432@s.whatsapp.net")
         .unwrap();
     store
         .ensure_chat("120363000000000002@g.us", ChatKind::Group)

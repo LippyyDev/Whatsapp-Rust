@@ -25,7 +25,7 @@ fn flags_dari(m: &ChatMessage) -> i64 {
         | (if m.deleted { FLAG_DIHAPUS } else { 0 })
 }
 
-const VERSI_SKEMA: i64 = 2;
+const VERSI_SKEMA: i64 = 3;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -142,6 +142,19 @@ impl Store {
                  ALTER TABLE messages ADD COLUMN quote_text TEXT;
                  ALTER TABLE messages ADD COLUMN flags INTEGER NOT NULL DEFAULT 0;
                  PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
+        if versi < 3 {
+            // v3: pemetaan LID (ID samaran WhatsApp) ke nomor telepon, supaya
+            // pengirim yang hanya dikenal lewat LID bisa ditampilkan nomornya.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE IF NOT EXISTS aliases(
+                     lid TEXT PRIMARY KEY,
+                     pn TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )?;
         }
@@ -414,6 +427,34 @@ impl Store {
         Ok(true)
     }
 
+    /// Menyimpan pemetaan LID → nomor. `true` bila baru atau berubah.
+    pub fn offer_alias(&self, lid: &str, pn: &str) -> StoreResult<bool> {
+        if !crate::model::alias_sah(lid, pn) {
+            return Ok(false);
+        }
+        let n = self.conn.execute(
+            "INSERT INTO aliases(lid, pn) VALUES (?1, ?2)
+             ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn WHERE pn <> excluded.pn",
+            params![lid, pn],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Semua JID ber-LID (pengirim grup atau chat pribadi) yang belum punya
+    /// pemetaan nomor.
+    pub fn lid_tanpa_alias(&self) -> StoreResult<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT jid FROM (
+                 SELECT sender AS jid FROM messages
+                 UNION SELECT id FROM chats
+                 UNION SELECT quote_sender FROM messages WHERE quote_sender IS NOT NULL
+             )
+             WHERE jid LIKE '%@lid' AND jid NOT IN (SELECT lid FROM aliases)",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn load_names(&self) -> StoreResult<NameBook> {
         let mut stmt = self.conn.prepare("SELECT jid, name, rank FROM names")?;
         let rows = stmt.query_map([], |r| {
@@ -428,6 +469,13 @@ impl Store {
             let (jid, name, source) = row?;
             book.offer(&jid, &name, source);
         }
+        drop(stmt);
+        let mut stmt = self.conn.prepare("SELECT lid, pn FROM aliases")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (lid, pn) = row?;
+            book.set_alias(&lid, &pn);
+        }
         Ok(book)
     }
 
@@ -441,7 +489,9 @@ impl Store {
     /// berkas supaya isi lamanya tidak tersisa di disk.
     pub fn clear_all(&mut self) -> StoreResult<()> {
         let tx = self.conn.transaction()?;
-        tx.execute_batch("DELETE FROM messages; DELETE FROM chats; DELETE FROM names;")?;
+        tx.execute_batch(
+            "DELETE FROM messages; DELETE FROM chats; DELETE FROM names; DELETE FROM aliases;",
+        )?;
         tx.commit()?;
         self.conn.execute_batch("VACUUM;")?;
         // Hasil PRAGMA ini berupa baris, jadi jangan lewat execute_batch yang ketat.
@@ -831,6 +881,37 @@ mod tests {
         let buku = s.load_names().unwrap();
         assert_eq!(buku.get(BUDI), Some("Budi Santoso"));
         assert_eq!(buku.len(), 1);
+    }
+
+    #[test]
+    fn alias_lid_disimpan_dan_dipakai_buku_nama() {
+        let mut s = Store::open_in_memory().unwrap();
+        const LID: &str = "555000111@lid";
+        let mut m = pesan(GRUP, "g1", 5, "halo", false);
+        m.message.sender = LID.into();
+        s.insert_message(&m).unwrap();
+        s.insert_message(&pesan("777@lid", "d1", 6, "hai", false))
+            .unwrap();
+        let mut belum = s.lid_tanpa_alias().unwrap();
+        belum.sort();
+        assert_eq!(
+            belum,
+            vec!["555000111@lid".to_owned(), "777@lid".to_owned()]
+        );
+
+        assert!(s.offer_alias(LID, "6281234567890@s.whatsapp.net").unwrap());
+        assert!(!s.offer_alias(LID, "6281234567890@s.whatsapp.net").unwrap());
+        assert!(!s.offer_alias("bukan-lid@s.whatsapp.net", BUDI).unwrap());
+        assert_eq!(s.lid_tanpa_alias().unwrap(), vec!["777@lid".to_owned()]);
+
+        s.offer_name("6281234567890@s.whatsapp.net", "Rina", NameSource::Resmi)
+            .unwrap();
+        let buku = s.load_names().unwrap();
+        assert_eq!(buku.get(LID), Some("Rina"));
+        assert_eq!(buku.nomor_jid(LID), Some("6281234567890@s.whatsapp.net"));
+
+        s.clear_all().unwrap();
+        assert_eq!(s.load_names().unwrap().nomor_jid(LID), None);
     }
 
     #[test]

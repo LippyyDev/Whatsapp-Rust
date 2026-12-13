@@ -111,6 +111,26 @@ fn system_font(_file: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// Font emoji berwarna milik sistem: Segoe UI Emoji di Windows, Noto Color
+/// Emoji di Linux (dipakai pratinjau pengembangan).
+fn emoji_font() -> Option<Vec<u8>> {
+    if cfg!(windows) {
+        system_font("seguiemj.ttf")
+    } else {
+        std::fs::read("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf").ok()
+    }
+}
+
+/// Sisipkan font emoji berwarna sebelum font emoji hitam-putih bawaan egui,
+/// atau tepat setelah font utama bila bawaan itu tidak ada.
+fn sisipkan_emoji(daftar: &mut Vec<String>) {
+    let posisi = daftar
+        .iter()
+        .position(|n| n == "NotoEmoji-Regular" || n == "emoji-icon-font")
+        .unwrap_or(daftar.len().min(1));
+    daftar.insert(posisi, "emoji-warna".to_owned());
+}
+
 fn font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let bawaan = fonts
@@ -135,9 +155,106 @@ fn font_definitions() -> FontDefinitions {
         );
         tebal.insert(0, "segoe-ui-semibold".to_owned());
     }
+    if let Some(bytes) = emoji_font() {
+        fonts.font_data.insert(
+            "emoji-warna".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        sisipkan_emoji(&mut biasa);
+        sisipkan_emoji(&mut tebal);
+        if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
+            sisipkan_emoji(mono);
+        }
+    }
+    // Keluarga khusus emoji: font emoji berwarna lebih dulu, supaya karakter
+    // seperti ☀ atau ❤ tidak diambil dari Segoe UI dalam versi hitam-putih.
+    let mut emoji = biasa.clone();
+    if let Some(i) = emoji.iter().position(|n| n == "emoji-warna") {
+        let nama = emoji.remove(i);
+        emoji.insert(0, nama);
+    }
+    fonts.families.insert(emoji_family(), emoji);
     fonts.families.insert(FontFamily::Proportional, biasa);
     fonts.families.insert(semibold(), tebal);
     fonts
+}
+
+/// Keluarga font untuk potongan teks berisi emoji.
+pub fn emoji_family() -> FontFamily {
+    FontFamily::Name("emoji".into())
+}
+
+/// Apakah karakter ini biasanya tampil sebagai emoji bergambar. Rentang ini
+/// sengaja longgar; karakter lain yang diikuti U+FE0F juga dianggap emoji
+/// oleh [`bagi_emoji`].
+pub fn adalah_emoji(c: char) -> bool {
+    matches!(u32::from(c),
+        0x1F000..=0x1FAFF   // simbol & piktograf, emotikon, bendera, dll.
+        | 0x2600..=0x27BF   // simbol lain-lain & dingbat (☀ ❤ ✅ ✨)
+        | 0x2300..=0x23FF   // ⌚ ⏰ ⏳
+        | 0x2B00..=0x2BFF   // ⭐ ⬆
+        | 0x2190..=0x21FF   // panah ↔ ↩
+        | 0x200D            // penyambung (ZWJ)
+        | 0xFE0F            // pemilih variasi emoji
+        | 0x20E3            // keycap
+        | 0xE0020..=0xE007F // tag bendera wilayah
+        | 0x3030 | 0x303D | 0x3297 | 0x3299)
+}
+
+/// Memecah teks menjadi potongan `(isi, emoji?)` berurutan.
+pub fn bagi_emoji(teks: &str) -> Vec<(&str, bool)> {
+    let mut hasil: Vec<(&str, bool)> = Vec::new();
+    let mut awal = 0;
+    let mut mode: Option<bool> = None;
+    let mut iter = teks.char_indices().peekable();
+    while let Some((i, c)) = iter.next() {
+        let berikut_fe0f = iter
+            .peek()
+            .is_some_and(|&(_, n)| n == '\u{FE0F}' || n == '\u{20E3}');
+        let e = adalah_emoji(c) || berikut_fe0f;
+        match mode {
+            Some(m) if m == e => {}
+            Some(m) => {
+                hasil.push((&teks[awal..i], m));
+                awal = i;
+                mode = Some(e);
+            }
+            None => mode = Some(e),
+        }
+    }
+    if let Some(m) = mode {
+        hasil.push((&teks[awal..], m));
+    }
+    hasil
+}
+
+/// Menambahkan teks ke `job`, dengan potongan emoji memakai font emoji
+/// berwarna dan sisanya memakai `format` apa adanya.
+pub fn tambah_teks(job: &mut egui::text::LayoutJob, teks: &str, format: egui::TextFormat) {
+    for (isi, emoji) in bagi_emoji(teks) {
+        let mut f = format.clone();
+        if emoji {
+            f.font_id = FontId::new(format.font_id.size, emoji_family());
+            f.italics = false;
+        }
+        job.append(isi, 0.0, f);
+    }
+}
+
+/// Seperti `LayoutJob::simple`, tetapi emoji tampil berwarna.
+pub fn job_teks(teks: &str, font: FontId, warna: Color32, lebar: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = lebar;
+    tambah_teks(
+        &mut job,
+        teks,
+        egui::TextFormat {
+            font_id: font,
+            color: warna,
+            ..Default::default()
+        },
+    );
+    job
 }
 
 /// Dipanggil sekali saat aplikasi dibuat.
@@ -305,6 +422,31 @@ pub fn paint_doodles(painter: &egui::Painter, rect: egui::Rect, color: Color32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emoji_dipisah_dari_teks_biasa() {
+        assert_eq!(
+            bagi_emoji("Halo 👍😂 ya"),
+            vec![("Halo ", false), ("👍😂", true), (" ya", false)]
+        );
+        // ☀ diikuti FE0F; angka keycap 1️⃣ juga emoji.
+        assert_eq!(bagi_emoji("☀️"), vec![("☀️", true)]);
+        assert_eq!(bagi_emoji("a1️⃣"), vec![("a", false), ("1️⃣", true)]);
+        // Keluarga ZWJ tetap satu potongan.
+        assert_eq!(bagi_emoji("👨‍👩‍👧"), vec![("👨‍👩‍👧", true)]);
+        assert!(bagi_emoji("").is_empty());
+        assert_eq!(bagi_emoji("biasa saja"), vec![("biasa saja", false)]);
+    }
+
+    #[test]
+    fn keluarga_emoji_selalu_terdaftar() {
+        let defs = font_definitions();
+        let emoji = defs.families.get(&emoji_family()).expect("keluarga emoji");
+        assert!(!emoji.is_empty());
+        if defs.font_data.contains_key("emoji-warna") {
+            assert_eq!(emoji[0], "emoji-warna");
+        }
+    }
 
     #[test]
     fn palet_gelap_dan_terang_berbeda_dan_konsisten() {

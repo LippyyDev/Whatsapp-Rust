@@ -169,29 +169,107 @@ pub fn logout(p: &Painter, c: Pos2, s: f32, col: Color32) {
     );
 }
 
-/// Siluet orang (kepala + bahu), berpusat di `c`, ukuran relatif terhadap `r`.
-fn silhouette(p: &Painter, c: Pos2, r: f32, col: Color32) {
-    p.circle_filled(pos2(c.x, c.y - 0.22 * r), 0.27 * r, col);
-    let (cx, cy, rx, ry) = (c.x, c.y + 0.72 * r, 0.55 * r, 0.5 * r);
-    let body: Vec<Pos2> = (0..=18)
-        .map(|i| {
-            let t = PI + PI * i as f32 / 18.0;
-            pos2(cx + rx * t.cos(), cy + ry * t.sin())
-        })
-        .collect();
-    fill(p, body, col);
+/// Satu siluet orang di dalam lingkaran avatar berpusat `c` berjari-jari `r`.
+/// `dx`/`dy` menggeser (dalam satuan `r`), `skala` mengubah ukuran. Badannya
+/// dipotong mengikuti tepi lingkaran, sehingga menyatu seperti WhatsApp.
+/// Cakupan (0..1) siluet satu orang pada titik ternormalisasi `(x, y)` di
+/// lingkaran satuan. `(dx, dy)` menggeser orang, `skala` mengecilkannya.
+fn di_orang(x: f32, y: f32, dx: f32, dy: f32, skala: f32) -> bool {
+    let (x, y) = ((x - dx) / skala, (y - dy) / skala);
+    // Kepala.
+    if x * x + (y + 0.24).powi(2) <= 0.30 * 0.30 {
+        return true;
+    }
+    // Badan: setengah elips atas yang memanjang ke bawah.
+    let (pusat_y, rx, ry) = (0.80, 0.62, 0.50);
+    if y >= pusat_y {
+        x.abs() <= rx
+    } else {
+        (x / rx).powi(2) + ((y - pusat_y) / ry).powi(2) <= 1.0
+    }
+}
+
+/// Nilai alfa siluet bawaan pada titik ternormalisasi. Bagian di luar
+/// lingkaran avatar selalu 0 sehingga tepi bawah badan ikut melengkung.
+fn alfa_siluet(x: f32, y: f32, grup: bool) -> f32 {
+    if x * x + y * y > 1.0 {
+        return 0.0;
+    }
+    if !grup {
+        return if di_orang(x, y, 0.0, 0.02, 1.0) {
+            1.0
+        } else {
+            0.0
+        };
+    }
+    if di_orang(x, y, 0.0, 0.12, 0.78) {
+        return 1.0;
+    }
+    // Celah tipis di sekeliling orang depan agar kedua orang belakang
+    // tampak terpisah.
+    if di_orang(x, y, 0.0, 0.12, 0.90) {
+        return 0.0;
+    }
+    if di_orang(x, y, -0.42, -0.10, 0.60) || di_orang(x, y, 0.42, -0.10, 0.60) {
+        return 0.62;
+    }
+    0.0
+}
+
+/// Masker siluet `sisi`x`sisi` piksel, dihaluskan dengan 4x4 sampel per
+/// piksel. Warna putih; diwarnai saat digambar.
+pub fn masker_siluet(sisi: usize, grup: bool) -> eframe::egui::ColorImage {
+    const SS: usize = 4;
+    let mut px = Vec::with_capacity(sisi * sisi);
+    for j in 0..sisi {
+        for i in 0..sisi {
+            let mut total = 0.0;
+            for sj in 0..SS {
+                for si in 0..SS {
+                    let fx = (i as f32 + (si as f32 + 0.5) / SS as f32) / sisi as f32;
+                    let fy = (j as f32 + (sj as f32 + 0.5) / SS as f32) / sisi as f32;
+                    total += alfa_siluet(fx * 2.0 - 1.0, fy * 2.0 - 1.0, grup);
+                }
+            }
+            let a = (total / (SS * SS) as f32 * 255.0).round() as u8;
+            px.push(Color32::from_white_alpha(a));
+        }
+    }
+    eframe::egui::ColorImage::new([sisi, sisi], px)
+}
+
+/// Gambar siluet bawaan di lingkaran berjari-jari `r`. Teksturnya dibuat
+/// sekali per ukuran piksel lalu disimpan di memori egui.
+fn siluet(p: &Painter, c: Pos2, r: f32, col: Color32, grup: bool) {
+    use eframe::egui::{Id, TextureHandle, TextureOptions, Vec2};
+    let ctx = p.ctx();
+    let sisi = ((2.0 * r * ctx.pixels_per_point()).round() as usize).clamp(8, 512);
+    let id = Id::unique(("siluet-avatar", grup, sisi));
+    let tex: TextureHandle = match ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        Some(t) => t,
+        None => {
+            let t = ctx.load_texture(
+                format!("siluet-{grup}-{sisi}"),
+                masker_siluet(sisi, grup),
+                TextureOptions::LINEAR,
+            );
+            ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+            t
+        }
+    };
+    let rect = Rect::from_center_size(c, Vec2::splat(2.0 * r));
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    p.image(tex.id(), rect, uv, col);
 }
 
 /// Avatar bawaan satu orang di dalam lingkaran berjari-jari `r`.
 pub fn person(p: &Painter, c: Pos2, r: f32, col: Color32) {
-    silhouette(p, c, r, col);
+    siluet(p, c, r, col, false);
 }
 
-/// Avatar bawaan grup: tiga siluet.
+/// Avatar bawaan grup: satu orang di depan, dua lebih redup di belakang.
 pub fn group(p: &Painter, c: Pos2, r: f32, col: Color32) {
-    silhouette(p, pos2(c.x - 0.5 * r, c.y + 0.08 * r), 0.62 * r, col);
-    silhouette(p, pos2(c.x + 0.5 * r, c.y + 0.08 * r), 0.62 * r, col);
-    silhouette(p, pos2(c.x, c.y + 0.05 * r), 0.8 * r, col);
+    siluet(p, c, r, col, true);
 }
 
 /// Avatar lengkap: lingkaran berwarna + siluet bawaan.

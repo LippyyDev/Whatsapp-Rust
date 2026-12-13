@@ -181,6 +181,23 @@ impl NameSource {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NameBook {
     names: HashMap<String, (String, NameSource)>,
+    /// LID (`…@lid`) → JID nomor telepon (`…@s.whatsapp.net`).
+    aliases: HashMap<String, String>,
+}
+
+/// Pemetaan LID → nomor hanya sah bila kiri benar-benar LID dan kanan nomor
+/// telepon yang berisi angka saja.
+pub fn alias_sah(lid: &str, pn: &str) -> bool {
+    let Some((lid_user, "lid")) = lid.split_once('@') else {
+        return false;
+    };
+    let Some((pn_user, "s.whatsapp.net")) = pn.split_once('@') else {
+        return false;
+    };
+    !lid_user.is_empty()
+        && !pn_user.is_empty()
+        && pn_user.len() <= 20
+        && pn_user.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Aturan tunggal penimpaan nama, dipakai oleh [`NameBook`] di memori dan oleh
@@ -226,8 +243,43 @@ impl NameBook {
         true
     }
 
+    /// Nama terbaik untuk `jid`. Untuk LID yang nomornya diketahui, nama
+    /// milik nomor itu juga dipertimbangkan (sumber yang lebih tinggi menang).
     pub fn get(&self, jid: &str) -> Option<&str> {
-        self.names.get(jid).map(|(name, _)| name.as_str())
+        self.entry(jid).map(|(name, _)| name)
+    }
+
+    /// Nama beserta sumbernya; lihat [`NameBook::get`].
+    pub fn entry(&self, jid: &str) -> Option<(&str, NameSource)> {
+        let langsung = self.names.get(jid).map(|(n, s)| (n.as_str(), *s));
+        let lewat_nomor = self
+            .aliases
+            .get(jid)
+            .and_then(|pn| self.names.get(pn))
+            .map(|(n, s)| (n.as_str(), *s));
+        match (langsung, lewat_nomor) {
+            (Some(a), Some(b)) => Some(if b.1 > a.1 { b } else { a }),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Mencatat pemetaan LID → nomor. `true` bila baru atau berubah.
+    pub fn set_alias(&mut self, lid: &str, pn: &str) -> bool {
+        if !alias_sah(lid, pn) || self.aliases.get(lid).is_some_and(|p| p == pn) {
+            return false;
+        }
+        self.aliases.insert(lid.to_owned(), pn.to_owned());
+        true
+    }
+
+    /// JID nomor telepon untuk `jid`: dirinya sendiri bila sudah nomor,
+    /// pemetaannya bila LID yang dikenal, selain itu `None`.
+    pub fn nomor_jid<'a>(&'a self, jid: &'a str) -> Option<&'a str> {
+        if jid.ends_with("@s.whatsapp.net") {
+            Some(jid)
+        } else {
+            self.aliases.get(jid).map(String::as_str)
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -244,8 +296,71 @@ pub fn jid_user(jid: &str) -> &str {
     jid.split_once('@').map_or(jid, |(user, _)| user)
 }
 
-/// Judul chat untuk ditampilkan. Memakai nama bila ada, kalau tidak
-/// nomor telepon, kalau tidak penanda singkat.
+/// Nomor telepon dalam format internasional yang mudah dibaca, seperti
+/// tampilan WhatsApp: `+62 812-3456-7890`. Kode negara lain yang tidak
+/// dikenali tetap ditampilkan lengkap tanpa pemisah.
+pub fn format_nomor(digits: &str) -> String {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return format!("+{digits}");
+    }
+    let kelompok = |s: &str, ukuran: &[usize]| -> String {
+        let mut out = Vec::new();
+        let mut i = 0;
+        for (n, &u) in ukuran.iter().enumerate() {
+            if i >= s.len() {
+                break;
+            }
+            let akhir = if n + 1 == ukuran.len() {
+                s.len()
+            } else {
+                (i + u).min(s.len())
+            };
+            out.push(&s[i..akhir]);
+            i = akhir;
+        }
+        out.join("-")
+    };
+    if let Some(sisa) = digits.strip_prefix("62") {
+        // Indonesia: ponsel 8xx-xxxx-xxxx, telepon rumah 21-xxxx-xxxx dst.
+        let pola: &[usize] = match (sisa.starts_with('8'), sisa.len()) {
+            (true, 9) => &[3, 3, 3],
+            (true, _) => &[3, 4, 5],
+            (false, _) if sisa.starts_with("21") || sisa.starts_with("22") => &[2, 4, 4],
+            _ => &[3, 3, 4],
+        };
+        return format!("+62 {}", kelompok(sisa, pola));
+    }
+    if let Some(sisa) = digits.strip_prefix('1')
+        && sisa.len() == 10
+    {
+        return format!("+1 ({}) {}-{}", &sisa[..3], &sisa[3..6], &sisa[6..]);
+    }
+    if let Some(sisa) = digits.strip_prefix("60")
+        && (9..=10).contains(&sisa.len())
+    {
+        // Malaysia: 1x-xxx xxxx.
+        let (a, b) = sisa.split_at(2);
+        let (b1, b2) = b.split_at(b.len() - 4);
+        return format!("+60 {a}-{b1} {b2}");
+    }
+    if let Some(sisa) = digits.strip_prefix("65")
+        && sisa.len() == 8
+    {
+        return format!("+65 {} {}", &sisa[..4], &sisa[4..]);
+    }
+    format!("+{digits}")
+}
+
+/// Teks pengganti untuk pengguna yang nomornya belum diketahui (hanya LID).
+pub const NOMOR_TIDAK_DIKETAHUI: &str = "Nomor belum diketahui";
+
+/// Nomor telepon yang bisa ditampilkan untuk `jid`, bila diketahui.
+pub fn nomor_tampil(jid: &str, names: &NameBook) -> Option<String> {
+    names.nomor_jid(jid).map(|pn| format_nomor(jid_user(pn)))
+}
+
+/// Judul chat untuk ditampilkan: nama bila ada, kalau tidak nomor telepon
+/// lengkap (juga untuk LID yang nomornya sudah dipetakan).
 pub fn display_title(chat_id: &str, kind: ChatKind, names: &NameBook) -> String {
     if let Some(name) = names.get(chat_id) {
         return name.to_owned();
@@ -253,36 +368,64 @@ pub fn display_title(chat_id: &str, kind: ChatKind, names: &NameBook) -> String 
     match kind {
         ChatKind::Group => "Grup tanpa nama".to_owned(),
         ChatKind::Direct => {
-            let user = jid_user(chat_id);
-            if chat_id.ends_with("@s.whatsapp.net") {
-                format!("+{user}")
-            } else {
-                let tail: String = user
-                    .chars()
-                    .rev()
-                    .take(4)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                format!("Kontak …{tail}")
-            }
+            nomor_tampil(chat_id, names).unwrap_or_else(|| NOMOR_TIDAK_DIKETAHUI.to_owned())
         }
     }
 }
 
-/// Nama pengirim di dalam grup: nama dari buku, lalu nama profil yang
-/// menyertai pesan, lalu nomornya.
-pub fn display_sender(msg: &ChatMessage, names: &NameBook) -> String {
-    if let Some(name) = names.get(&msg.sender) {
-        return name.to_owned();
-    }
-    if let Some(name) = msg.sender_name.as_deref().map(str::trim)
-        && !name.is_empty()
+/// Label pengirim di grup, seperti WhatsApp: kontak tersimpan tampil dengan
+/// namanya; selain itu nomor lengkapnya, ditambah `~NamaProfil` di samping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelPengirim {
+    pub utama: String,
+    pub nama_profil: Option<String>,
+}
+
+pub fn sender_label(msg: &ChatMessage, names: &NameBook) -> LabelPengirim {
+    let profil = || {
+        names
+            .entry(&msg.sender)
+            .filter(|(_, s)| *s == NameSource::PushName)
+            .map(|(n, _)| n.to_owned())
+            .or_else(|| {
+                msg.sender_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+            })
+    };
+    if let Some((nama, sumber)) = names.entry(&msg.sender)
+        && sumber > NameSource::PushName
     {
-        return name.to_owned();
+        return LabelPengirim {
+            utama: nama.to_owned(),
+            nama_profil: None,
+        };
     }
-    display_title(&msg.sender, ChatKind::Direct, names)
+    match nomor_tampil(&msg.sender, names) {
+        Some(nomor) => LabelPengirim {
+            utama: nomor,
+            nama_profil: profil().map(|n| format!("~{n}")),
+        },
+        // Nomor belum diketahui: nama profil lebih berguna daripada teks umum.
+        None => LabelPengirim {
+            utama: profil()
+                .map(|n| format!("~{n}"))
+                .unwrap_or_else(|| NOMOR_TIDAK_DIKETAHUI.to_owned()),
+            nama_profil: None,
+        },
+    }
+}
+
+/// Nama pengirim satu teks (dipakai di kutipan dan pratinjau grup).
+pub fn display_sender(msg: &ChatMessage, names: &NameBook) -> String {
+    let label = sender_label(msg, names);
+    match label.nama_profil {
+        // Di tempat sempit, nama profil lebih dikenali daripada nomor.
+        Some(profil) => profil,
+        None => label.utama,
+    }
 }
 
 /// Ringkasan satu baris untuk daftar chat.
@@ -381,12 +524,26 @@ mod tests {
     fn judul_memakai_nama_lalu_nomor_lalu_penanda() {
         let mut book = NameBook::new();
         assert_eq!(
-            display_title("62812345@s.whatsapp.net", ChatKind::Direct, &book),
-            "+62812345"
+            display_title("6281234567890@s.whatsapp.net", ChatKind::Direct, &book),
+            "+62 812-3456-7890"
         );
+        // LID tanpa pemetaan: tidak ada lagi "Kontak …1234".
         assert_eq!(
             display_title("987654321@lid", ChatKind::Direct, &book),
-            "Kontak …4321"
+            NOMOR_TIDAK_DIKETAHUI
+        );
+        // Setelah nomornya diketahui, LID tampil sebagai nomor lengkap...
+        assert!(book.set_alias("987654321@lid", "6285712345678@s.whatsapp.net"));
+        assert!(!book.set_alias("987654321@lid", "6285712345678@s.whatsapp.net"));
+        assert_eq!(
+            display_title("987654321@lid", ChatKind::Direct, &book),
+            "+62 857-1234-5678"
+        );
+        // ...dan memakai nama kontak milik nomor itu.
+        book.offer("6285712345678@s.whatsapp.net", "Rina", NameSource::Resmi);
+        assert_eq!(
+            display_title("987654321@lid", ChatKind::Direct, &book),
+            "Rina"
         );
         assert_eq!(
             display_title("1203@g.us", ChatKind::Group, &book),
@@ -413,12 +570,66 @@ mod tests {
             status: MessageStatus::Diterima,
             ..Default::default()
         };
-        assert_eq!(display_sender(&msg, &book), "Sari");
+        // Bukan kontak tersimpan: nomor + "~NamaProfil", seperti WhatsApp.
+        assert_eq!(
+            sender_label(&msg, &book),
+            LabelPengirim {
+                utama: "+62 811".into(),
+                nama_profil: Some("~Sari".into()),
+            }
+        );
+        assert_eq!(display_sender(&msg, &book), "~Sari");
         book.offer("62811@s.whatsapp.net", "Sari Dewi", NameSource::Resmi);
         assert_eq!(display_sender(&msg, &book), "Sari Dewi");
+        assert_eq!(sender_label(&msg, &book).nama_profil, None);
         let kosong = NameBook::new();
         msg.sender_name = None;
-        assert_eq!(display_sender(&msg, &kosong), "+62811");
+        assert_eq!(display_sender(&msg, &kosong), "+62 811");
+    }
+
+    #[test]
+    fn pengirim_lid_tampil_dengan_nomor_bila_diketahui() {
+        let mut book = NameBook::new();
+        let mut msg = ChatMessage {
+            sender: "11122233344455@lid".into(),
+            sender_name: Some("Andi".into()),
+            ..Default::default()
+        };
+        // Nomor belum diketahui: nama profil saja, tanpa "Kontak …".
+        assert_eq!(sender_label(&msg, &book).utama, "~Andi");
+        msg.sender_name = None;
+        assert_eq!(sender_label(&msg, &book).utama, NOMOR_TIDAK_DIKETAHUI);
+        msg.sender_name = Some("Andi".into());
+        book.set_alias("11122233344455@lid", "6281398765432@s.whatsapp.net");
+        assert_eq!(
+            sender_label(&msg, &book),
+            LabelPengirim {
+                utama: "+62 813-9876-5432".into(),
+                nama_profil: Some("~Andi".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn format_nomor_seperti_whatsapp() {
+        assert_eq!(format_nomor("6281234567890"), "+62 812-3456-7890");
+        assert_eq!(format_nomor("628123456789"), "+62 812-3456-789");
+        assert_eq!(format_nomor("62812345678"), "+62 812-345-678");
+        assert_eq!(format_nomor("622155551234"), "+62 21-5555-1234");
+        assert_eq!(format_nomor("14155552671"), "+1 (415) 555-2671");
+        assert_eq!(format_nomor("60123456789"), "+60 12-345 6789");
+        assert_eq!(format_nomor("6591234567"), "+65 9123 4567");
+        assert_eq!(format_nomor("447911123456"), "+447911123456");
+        assert_eq!(format_nomor(""), "+");
+    }
+
+    #[test]
+    fn alias_hanya_lid_ke_nomor() {
+        assert!(alias_sah("123@lid", "62812@s.whatsapp.net"));
+        assert!(!alias_sah("123@s.whatsapp.net", "62812@s.whatsapp.net"));
+        assert!(!alias_sah("123@lid", "abc@s.whatsapp.net"));
+        assert!(!alias_sah("123@lid", "62812@lid"));
+        assert!(!alias_sah("@lid", "62812@s.whatsapp.net"));
     }
 
     #[test]

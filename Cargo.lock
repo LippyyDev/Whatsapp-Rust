@@ -2641,6 +2641,7 @@ dependencies = [
  "dirs",
  "eframe",
  "env_logger",
+ "epaint",
  "image",
  "log",
  "qrcode",

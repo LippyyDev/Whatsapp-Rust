@@ -18,7 +18,7 @@ use crate::diag;
 use crate::events::{BackendEvent, Command};
 use crate::format;
 use crate::icons;
-use crate::model::{ChatKind, ChatSummary, jid_user};
+use crate::model::{ChatKind, ChatSummary};
 use crate::qr::{QrModules, ZONA_TENANG};
 use crate::state::{AppState, ChatFilter, Effect, Phase};
 use crate::store::{SharedStore, lock_store};
@@ -805,11 +805,10 @@ impl ObrolanApp {
         let judul = self.state.title_of(&open.id, open.kind);
         let anak = match open.kind {
             ChatKind::Group => Some("Grup".to_owned()),
-            ChatKind::Direct if open.id.ends_with("@s.whatsapp.net") => {
-                let nomor = format!("+{}", jid_user(&open.id));
-                (nomor != judul).then_some(nomor)
-            }
-            ChatKind::Direct => None,
+            // Nomor lengkap di bawah nama, juga untuk chat ber-LID yang
+            // nomornya sudah diketahui.
+            ChatKind::Direct => crate::model::nomor_tampil(&open.id, &self.state.names)
+                .filter(|nomor| *nomor != judul),
         };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
         let painter = ui.painter_at(rect);
@@ -910,12 +909,21 @@ impl ObrolanApp {
             return;
         };
         let names = &self.state.names;
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(18, 0))
+        // Tepi responsif seperti WhatsApp Desktop; kanan diberi ruang untuk scrollbar.
+        // Scrollbar menempel di tepi kanan panel (seperti WhatsApp), jadi
+        // tepi kiri-kanan dipasang di dalam area gulir, bukan di luarnya.
+        let tepi = (ui.available_width() * 0.055).clamp(16.0, 64.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
+                egui::Frame::new()
+                    .inner_margin(Margin {
+                        left: tepi as i8,
+                        right: tepi as i8,
+                        top: 0,
+                        bottom: 0,
+                    })
                     .show(ui, |ui| {
                         ui.add_space(8.0);
                         if open.messages.is_empty() {
@@ -943,7 +951,7 @@ impl ObrolanApp {
                                 || sebelumnya.is_none_or(|p| {
                                     p.from_me != msg.from_me || p.sender != msg.sender
                                 });
-                            ui.add_space(if awal_rangkaian { 8.0 } else { 2.0 });
+                            ui.add_space(if awal_rangkaian { 12.0 } else { 2.0 });
                             chatview::message_row(
                                 ui,
                                 pal,
@@ -1342,7 +1350,7 @@ fn satu_baris(
     warna: Color32,
     lebar: f32,
 ) -> Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple(teks.to_owned(), font, warna, lebar.max(10.0));
+    let mut job = theme::job_teks(teks, font, warna, lebar.max(10.0));
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
@@ -1725,7 +1733,7 @@ mod tests {
         let mut app = app_online_dengan_data();
         app.open_chat_by_id("62811@s.whatsapp.net");
         let teks = gambar_teks(&mut app);
-        assert!(ada(&teks, "+62811"));
+        assert!(ada(&teks, "+62 811"));
         assert!(ada(&teks, "Rapat jam 9 ya"));
     }
 

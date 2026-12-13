@@ -123,6 +123,12 @@ struct Shared {
     /// JID akun kita sendiri (nomor dan LID, tanpa bagian perangkat), untuk
     /// mengenali kutipan pesan sendiri.
     own: std::sync::Mutex<Vec<String>>,
+    /// Pencarian nomor untuk LID sedang berjalan.
+    alias_berjalan: AtomicBool,
+    /// Detik Unix pencarian nomor terakhir dimulai (untuk pembatasan).
+    alias_terakhir: AtomicI64,
+    /// Ada permintaan pencarian baru selagi satu pencarian berjalan.
+    alias_ulang: AtomicBool,
 }
 
 impl Shared {
@@ -183,6 +189,89 @@ fn announce_names(store: &Store, emit: &Emitter, offers: Vec<NameOffer>) -> Stor
     Ok(())
 }
 
+fn announce_aliases(
+    store: &Store,
+    emit: &Emitter,
+    aliases: Vec<(String, String)>,
+) -> StoreResult<()> {
+    for (lid, pn) in aliases {
+        if store.offer_alias(&lid, &pn)? {
+            emit.emit(BackendEvent::Alias { lid, pn });
+        }
+    }
+    Ok(())
+}
+
+/// Jeda minimum antar-pencarian nomor yang dipicu oleh pesan masuk.
+const JEDA_CARI_ALIAS: i64 = 30;
+
+/// Mencari nomor telepon untuk semua LID yang tersimpan tanpa nomor, lewat
+/// peta LID↔nomor milik pustaka (diisi dari riwayat, daftar grup, dan
+/// pesan). `paksa` mengabaikan jeda minimum. Hanya satu pencarian berjalan.
+fn lengkapi_alias(shared: Arc<Shared>, client: Arc<Client>, paksa: bool) {
+    let now = now_secs();
+    if !paksa && now - shared.alias_terakhir.load(Ordering::Acquire) < JEDA_CARI_ALIAS {
+        return;
+    }
+    if shared.alias_berjalan.swap(true, Ordering::AcqRel) {
+        // Pencarian yang sedang berjalan akan diulang sekali lagi di akhir.
+        shared.alias_ulang.store(true, Ordering::Release);
+        return;
+    }
+    shared.alias_terakhir.store(now, Ordering::Release);
+    tokio::spawn(async move {
+        loop {
+            shared.alias_ulang.store(false, Ordering::Release);
+            cari_alias_sekali(&shared, &client).await;
+            if !shared.alias_ulang.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        shared.alias_berjalan.store(false, Ordering::Release);
+    });
+}
+
+async fn cari_alias_sekali(shared: &Arc<Shared>, client: &Arc<Client>) {
+    {
+        let lids = db(&shared.store, |store| store.lid_tanpa_alias())
+            .await
+            .unwrap_or_default();
+        let mut temuan = Vec::new();
+        for lid in lids {
+            let Ok(jid) = lid.parse::<Jid>() else {
+                continue;
+            };
+            match client.get_lid_pn_entry(&jid).await {
+                Ok(Some(entry)) => {
+                    temuan.push((lid, format!("{}@s.whatsapp.net", entry.phone_number)));
+                }
+                Ok(None) => {}
+                Err(e) => log::debug!("peta LID belum bisa dibaca: {e:?}"),
+            }
+        }
+        if !temuan.is_empty() {
+            let jumlah = temuan.len();
+            let emit = shared.emit.clone();
+            if let Err(e) = db(&shared.store, move |store| {
+                announce_aliases(store, &emit, temuan)
+            })
+            .await
+            {
+                log::warn!("gagal menyimpan nomor kontak: {e}");
+            } else {
+                log::info!("{jumlah} nomor kontak ditemukan untuk ID samaran (LID)");
+            }
+        }
+    }
+}
+
+/// Apakah batch berisi pengirim atau chat ber-LID (yang mungkin perlu dicari nomornya).
+fn ada_lid(batch: &[InboundMessage]) -> bool {
+    batch
+        .iter()
+        .any(|m| m.info.source.sender.is_lid() || m.info.source.chat.is_lid())
+}
+
 /// Menyimpan pesan masuk dan mengabari UI untuk yang benar-benar baru.
 /// Idempoten, jadi aman dipanggil dari hook maupun dari event.
 async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Result<(), String> {
@@ -198,17 +287,19 @@ async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Resu
     let mut mutasi = Vec::new();
     for a in aksi {
         match a {
-            convert::Aksi::Baru(inbound) => baru.push(inbound),
+            convert::Aksi::Baru(inbound) => baru.push(*inbound),
             lain => mutasi.push(lain),
         }
     }
     let items: Vec<NewMessage> = baru.iter().map(|c| c.new.clone()).collect();
+    let aliases: Vec<(String, String)> = baru.iter().filter_map(|c| c.alias.clone()).collect();
     let names: Vec<NameOffer> = baru.into_iter().filter_map(|c| c.name).collect();
     let emit = shared.emit.clone();
 
     let (fresh_items, ada_perubahan) = db(&shared.store, move |store| {
         let fresh = store.insert_batch(&items)?;
         announce_names(store, &emit, names)?;
+        announce_aliases(store, &emit, aliases)?;
         // Hapus/edit dijalankan setelah penyisipan agar yang datang dalam satu
         // batch dengan pesannya tetap berlaku. Keduanya idempoten.
         let mut ada_perubahan = false;
@@ -293,12 +384,16 @@ struct StoreHook {
 impl InboundDurabilityHook for StoreHook {
     async fn on_messages(
         &self,
-        _client: Arc<Client>,
+        client: Arc<Client>,
         batch: &[InboundMessage],
     ) -> Result<(), HookError> {
         persist_inbound(&self.shared, batch)
             .await
-            .map_err(|e| -> HookError { e.into() })
+            .map_err(|e| -> HookError { e.into() })?;
+        if ada_lid(batch) {
+            lengkapi_alias(self.shared.clone(), client, false);
+        }
+        Ok(())
     }
 }
 
@@ -327,6 +422,7 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             crate::diag::hapus_galat();
             shared.refresh_own(&client);
             emit.emit(BackendEvent::Connected);
+            lengkapi_alias(shared.clone(), client.clone(), true);
             refresh_groups(shared.clone(), client);
         }
         Event::Disconnected(d) => {
@@ -376,9 +472,15 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             if let Err(e) = persist_inbound(&shared, &batch.messages).await {
                 log::warn!("gagal menyimpan pesan: {e}");
             }
+            if ada_lid(&batch.messages) {
+                lengkapi_alias(shared.clone(), client, false);
+            }
         }
         Event::Receipt(receipt) => proses_receipt(&shared, receipt).await,
-        Event::HistorySync(lazy) => import_history(&shared, (**lazy).clone()).await,
+        Event::HistorySync(lazy) => {
+            import_history(&shared, (**lazy).clone()).await;
+            lengkapi_alias(shared.clone(), client, true);
+        }
         _ => {}
     }
 }
@@ -407,7 +509,11 @@ fn refresh_groups(shared: Arc<Shared>, client: Arc<Client>) {
                 })
                 .await;
                 match hasil {
-                    Ok(()) => shared.emit.emit(BackendEvent::Reload),
+                    Ok(()) => {
+                        shared.emit.emit(BackendEvent::Reload);
+                        // Daftar grup mengajari pustaka nomor anggota ber-LID.
+                        lengkapi_alias(shared.clone(), client.clone(), true);
+                    }
                     Err(e) => log::warn!("gagal menyimpan daftar grup: {e}"),
                 }
             }
@@ -731,6 +837,9 @@ async fn run_session(
         logged_out: AtomicBool::new(false),
         last_group_refresh: AtomicI64::new(0),
         own: std::sync::Mutex::new(Vec::new()),
+        alias_berjalan: AtomicBool::new(false),
+        alias_terakhir: AtomicI64::new(0),
+        alias_ulang: AtomicBool::new(false),
     });
 
     let bot = match build_bot(dirs, &shared).await {
@@ -951,6 +1060,9 @@ mod tests {
                 logged_out: AtomicBool::new(false),
                 last_group_refresh: AtomicI64::new(0),
                 own: std::sync::Mutex::new(Vec::new()),
+                alias_berjalan: AtomicBool::new(false),
+                alias_terakhir: AtomicI64::new(0),
+                alias_ulang: AtomicBool::new(false),
             }),
             rx,
         )

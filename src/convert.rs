@@ -21,6 +21,8 @@ pub struct NameOffer {
 pub struct Inbound {
     pub new: NewMessage,
     pub name: Option<NameOffer>,
+    /// Pemetaan LID → nomor yang ikut terbawa pesan ini (`sender_alt`).
+    pub alias: Option<(String, String)>,
 }
 
 /// Hasil menerjemahkan satu paket sinkronisasi riwayat.
@@ -212,7 +214,7 @@ pub fn status_dari_receipt(
 /// Apa yang harus dilakukan terhadap penyimpanan akibat sebuah pesan masuk.
 #[derive(Debug, Clone)]
 pub enum Aksi {
-    Baru(Inbound),
+    Baru(Box<Inbound>),
     /// Pesan dihapus untuk semua orang.
     Hapus {
         id: String,
@@ -255,7 +257,7 @@ pub fn inbound_aksi(m: &InboundMessage, own: &[String]) -> Option<Aksi> {
     if let Some(aksi) = aksi_protokol(m) {
         return Some(aksi);
     }
-    inbound_to_new(m, own).map(Aksi::Baru)
+    inbound_to_new(m, own).map(|i| Aksi::Baru(Box::new(i)))
 }
 
 /// Menerjemahkan satu pesan masuk. `None` bila bukan pesan yang kita tampilkan
@@ -284,6 +286,22 @@ pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
     } else {
         chat_id.clone()
     };
+    // Pengirim ber-LID biasanya membawa nomor teleponnya di `sender_alt`;
+    // untuk chat pribadi ber-LID, nomornya ada di `chat_id` hasil konversi.
+    let alias = if src.sender.is_lid() {
+        src.sender_alt
+            .as_ref()
+            .filter(|alt| alt.is_pn())
+            .map(|alt| (src.sender.to_non_ad_string(), alt.to_non_ad_string()))
+    } else {
+        None
+    }
+    .or_else(|| {
+        let chat = src.chat.to_non_ad_string();
+        (kind == ChatKind::Direct && chat.ends_with("@lid") && chat_id.ends_with("@s.whatsapp.net"))
+            .then(|| (chat, chat_id.clone()))
+    })
+    .filter(|(lid, pn)| crate::model::alias_sah(lid, pn));
     let push_name = info.push_name.as_str().trim();
     let sender_name = (!from_me && !push_name.is_empty()).then(|| push_name.to_owned());
     let name = sender_name.as_ref().map(|name| NameOffer {
@@ -316,6 +334,7 @@ pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
             read: from_me,
         },
         name,
+        alias,
     })
 }
 

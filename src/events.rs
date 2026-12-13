@@ -23,6 +23,11 @@ pub enum Command {
 /// Kabar dari backend ke UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
+    /// Nomor telepon untuk sebuah LID baru diketahui.
+    Alias {
+        lid: String,
+        pn: String,
+    },
     /// Backend mulai menyiapkan sesi.
     Starting,
     /// Bot siap. `paired` benar bila perangkat ini sudah tertaut sebelumnya.

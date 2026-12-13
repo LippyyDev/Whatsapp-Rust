@@ -145,6 +145,14 @@ impl AppState {
     /// pratinjau, tanpa membedakan huruf besar/kecil). Kata kunci kosong = semua.
     pub fn filtered_chats(&self, query: &str, filter: ChatFilter) -> Vec<&ChatSummary> {
         let query = query.trim().to_lowercase();
+        // Nomor dicari tanpa spasi, tanda hubung, atau "+": "0812 345" dan
+        // "62812345" sama-sama cocok dengan +62 812-345….
+        let angka: String = query.chars().filter(char::is_ascii_digit).collect();
+        let angka = angka.strip_prefix('0').unwrap_or(&angka).to_owned();
+        let cari_angka = angka.len() >= 3
+            && query
+                .chars()
+                .all(|c| c.is_ascii_digit() || " +-()".contains(c));
         self.chats
             .iter()
             .filter(|chat| filter.matches(chat))
@@ -155,6 +163,11 @@ impl AppState {
                         .to_lowercase()
                         .contains(&query)
                     || chat.preview.to_lowercase().contains(&query)
+                    || (cari_angka
+                        && self
+                            .names
+                            .nomor_jid(&chat.id)
+                            .is_some_and(|pn| crate::model::jid_user(pn).contains(&angka)))
             })
             .collect()
     }
@@ -229,6 +242,9 @@ impl AppState {
                 msg_id,
                 status,
             } => self.on_status(&chat_id, &msg_id, status),
+            BackendEvent::Alias { lid, pn } => {
+                self.names.set_alias(&lid, &pn);
+            }
             BackendEvent::Name { jid, name, source } => {
                 self.names.offer(&jid, &name, source);
             }
@@ -649,7 +665,7 @@ mod tests {
     #[test]
     fn nama_baru_mengubah_judul_chat() {
         let mut s = AppState::new();
-        assert_eq!(s.title_of(BUDI, ChatKind::Direct), "+62811");
+        assert_eq!(s.title_of(BUDI, ChatKind::Direct), "+62 811");
         s.apply(BackendEvent::Name {
             jid: BUDI.into(),
             name: "Budi".into(),
@@ -715,6 +731,8 @@ mod tests {
         assert_eq!(s.filtered_chats("SARI", ChatFilter::Semua)[0].id, SARI);
         assert_eq!(s.filtered_chats("rapat", ChatFilter::Semua)[0].id, BUDI);
         assert_eq!(s.filtered_chats("62811", ChatFilter::Semua)[0].id, BUDI);
+        assert_eq!(s.filtered_chats("+62 811", ChatFilter::Semua)[0].id, BUDI);
+        assert_eq!(s.filtered_chats("0811", ChatFilter::Semua)[0].id, BUDI);
         assert!(s.filtered_chats("tidak ada", ChatFilter::Semua).is_empty());
     }
 

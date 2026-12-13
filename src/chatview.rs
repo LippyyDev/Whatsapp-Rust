@@ -12,7 +12,7 @@ use crate::format;
 use crate::icons;
 use crate::model::{
     ChatKind, ChatMessage, MessageStatus, NameBook, Quote, SENDER_SAYA, TEKS_DIHAPUS_MASUK,
-    TEKS_DIHAPUS_SAYA, display_sender, display_title,
+    TEKS_DIHAPUS_SAYA, display_title, sender_label,
 };
 use crate::richtext::{self, Potongan};
 use crate::theme::{self, Palette};
@@ -65,9 +65,9 @@ pub fn job_dari_potongan(
         } else {
             Stroke::NONE
         };
-        job.append(
+        theme::tambah_teks(
+            &mut job,
             &p.teks,
-            0.0,
             TextFormat {
                 font_id: font,
                 color: warna,
@@ -95,8 +95,11 @@ pub fn message_row(
 ) {
     let grup_masuk = kind == ChatKind::Group && !msg.from_me;
     let slot_avatar = if grup_masuk { 36.0 } else { 0.0 };
-    // WhatsApp membatasi gelembung sekitar 65% lebar panel.
-    let maks = ((ui.available_width() - slot_avatar) * 0.65).clamp(240.0, 900.0);
+    // WhatsApp membatasi gelembung sekitar 65% lebar panel di jendela lebar;
+    // di jendela sempit batasnya lebih longgar agar teks tidak cepat terlipat.
+    let lebar = ui.available_width() - slot_avatar;
+    let porsi = 0.85 - 0.20 * ((lebar - 450.0) / 450.0).clamp(0.0, 1.0);
+    let maks = (lebar * porsi).clamp(200.0, 900.0);
     if msg.from_me {
         ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
             bubble(ui, pal, names, msg, kind, awal, offset, maks);
@@ -124,7 +127,7 @@ fn galley_ringkas(
     lebar: f32,
     baris: usize,
 ) -> std::sync::Arc<egui::Galley> {
-    let mut job = LayoutJob::simple(teks.to_owned(), font, warna, lebar.max(20.0));
+    let mut job = theme::job_teks(teks, font, warna, lebar.max(20.0));
     job.wrap.max_rows = baris;
     // Pecah per kata; hanya kata yang lebih panjang dari baris yang dipotong paksa.
     job.wrap.break_anywhere = false;
@@ -213,13 +216,29 @@ fn bubble(
     };
 
     // Nama pengirim (grup), penanda diteruskan, dan kutipan menambah lebar minimum.
-    let nama = grup_masuk.then(|| display_sender(msg, names));
+    let nama = grup_masuk.then(|| sender_label(msg, names));
     let warna_nama = theme::sender_color(&msg.sender, pal.dark);
-    if let Some(n) = &nama {
-        let g = ui
-            .painter()
-            .layout_no_wrap(n.clone(), theme::font_semibold(13.0), warna_nama);
-        perlu = perlu.max(g.size().x);
+    // Baris nama: nomor/nama berwarna, lalu "~NamaProfil" abu-abu di kanannya.
+    let baris_nama = nama.as_ref().map(|label| {
+        let utama = ui.painter().layout_job(theme::job_teks(
+            &label.utama,
+            theme::font_semibold(13.0),
+            warna_nama,
+            f32::INFINITY,
+        ));
+        let profil = label.nama_profil.as_ref().map(|p| {
+            ui.painter().layout_job(theme::job_teks(
+                p,
+                theme::font(12.5),
+                pal.text_secondary,
+                f32::INFINITY,
+            ))
+        });
+        (utama, profil)
+    });
+    if let Some((utama, profil)) = &baris_nama {
+        let lebar = utama.size().x + profil.as_ref().map_or(0.0, |p| 14.0 + p.size().x);
+        perlu = perlu.max(lebar.min(maks_dalam));
     }
     let kutipan = msg.quote.as_ref().filter(|_| !msg.deleted);
     let lebar_dalam_kutipan = (maks_dalam - 20.0).max(60.0);
@@ -268,20 +287,23 @@ fn bubble(
             left: 9,
             right: 9,
             top: 6,
-            bottom: 5,
+            bottom: 7,
         })
         .show(ui, |ui| {
-            ui.set_max_width(maks_dalam);
-            ui.set_min_width(perlu);
+            // Lebar persis selebar isi. (Dulu hanya lebar minimum yang dipasang,
+            // sehingga gelembung pendek ikut melebar sampai batas maksimum.)
+            ui.set_width(perlu);
             // Isi gelembung selalu vertikal dan rata kiri, apa pun tata letak induknya.
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                if let Some(n) = nama {
-                    ui.label(
-                        RichText::new(n)
-                            .font(theme::font_semibold(13.0))
-                            .color(warna_nama),
-                    );
+                if let Some((utama, profil)) = baris_nama {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        ui.add(egui::Label::new(utama).truncate());
+                        if let Some(p) = profil {
+                            ui.add(egui::Label::new(p).truncate());
+                        }
+                    });
                 }
                 if msg.forwarded && !msg.deleted {
                     ui.horizontal(|ui| {
@@ -325,7 +347,7 @@ fn bubble(
                     bawah = baris.response.rect.bottom();
                 } else if !teks_kosong {
                     let teks = ui.add(
-                        egui::Label::new(job_dari_potongan(&potongan, pal, ukuran_isi, maks_dalam))
+                        egui::Label::new(job_dari_potongan(&potongan, pal, ukuran_isi, perlu))
                             .selectable(true)
                             .wrap(),
                     );
@@ -425,7 +447,7 @@ fn kotak_kutipan(
             bottom: 5,
         })
         .show(ui, |ui| {
-            ui.set_min_width((lebar - 20.0).max(40.0));
+            ui.set_width((lebar - 20.0).max(40.0));
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let nama = nama_kutipan(q, names);
@@ -488,10 +510,10 @@ mod tests {
         };
         assert_eq!(nama_kutipan(&saya, &names), "Anda");
         let orang = Quote {
-            sender: "62811@s.whatsapp.net".into(),
+            sender: "6281234567890@s.whatsapp.net".into(),
             text: "x".into(),
         };
-        assert_eq!(nama_kutipan(&orang, &names), "+62811");
+        assert_eq!(nama_kutipan(&orang, &names), "+62 812-3456-7890");
         let kosong = Quote {
             sender: String::new(),
             text: "x".into(),
