@@ -23,14 +23,17 @@ Tampilannya sengaja dibuat mirip WhatsApp Desktop (tata letak dan warna tema gel
 
 - **Tautkan lewat QR**: kode QR tampil di jendela aplikasi. Sesi disimpan di SQLite lokal dan tersambung otomatis saat aplikasi dibuka lagi.
 - **Daftar chat** dari pesan masuk dan dari sinkronisasi riwayat ponsel (didukung pustaka lewat event `HistorySync`), dengan nama kontak atau subjek grup bila tersedia. Ada pencarian dan filter *Semua / Belum dibaca / Grup*. Semua grup yang Anda ikuti ikut terdaftar.
-- **Baca pesan** di chat pribadi dan grup (500 pesan terakhir per chat), dengan tampilan ala WhatsApp: balasan yang mengutip pesan asalnya, label *Diteruskan*, penanda *Diedit*, pesan yang dihapus ("Pesan ini telah dihapus"), format `*tebal*` `_miring_` `~coret~` `` `mono` ``, dan tautan hijau yang bisa diklik. Edit dan hapus dari pengirim ikut diterapkan. Pesan media tampil sebagai penanda, mis. `[Gambar] keterangan`.
-- **Kirim teks** ke chat pribadi maupun grup. Enter mengirim, Shift+Enter baris baru. Centang: jam (mengirim), satu centang (diterima server), dua centang (sampai di perangkat penerima), dua centang biru (dibaca, hanya di chat pribadi; di grup tidak dinaikkan karena tidak diketahui apakah semua anggota sudah membaca), atau tanda seru merah (gagal).
+- **Baca pesan** di chat pribadi dan grup (500 pesan terakhir per chat), dengan tampilan ala WhatsApp: balasan yang mengutip pesan asalnya, label *Diteruskan*, penanda *Diedit*, pesan yang dihapus ("Pesan ini telah dihapus"), format `*tebal*` `_miring_` `~coret~` `` `mono` ``, tautan hijau yang bisa diklik, dan emoji berwarna. Edit dan hapus dari pengirim ikut diterapkan.
+- **Lampiran**: foto dan stiker diunduh otomatis lalu tampil di chat (klik foto untuk membuka ukuran penuh). Video, GIF, dokumen, dan pesan suara tampil dengan gambar kecil, durasi, atau nama berkas; klik untuk mengunduh dan membukanya dengan aplikasi bawaan Windows. Lokasi (klik membuka Google Maps), kartu kontak, dan polling (pertanyaan dan pilihan) juga tampil.
+- **Nama dan nomor**: kontak tersimpan tampil dengan namanya; yang bukan kontak tampil dengan nomor lengkap (mis. `+62 812-3456-7890  ~NamaProfil`), juga untuk pengirim yang hanya dikenal lewat ID samaran WhatsApp (LID). Foto profil diambil dari server dan disimpan sementara di disk.
+- **Arsip, sematkan, bisukan, tandai dibaca**: klik kanan sebuah chat. Perubahan ikut ke ponsel, dan perubahan dari ponsel ikut tampil di sini. Chat yang diarsipkan ada di baris *Diarsipkan* dan di tab arsip pada rel kiri.
+- **Kirim teks** ke chat pribadi maupun grup. Enter mengirim, Shift+Enter baris baru. Centang: jam (mengirim), satu centang (diterima server), dua centang (sampai di perangkat penerima), dua centang biru (dibaca, hanya di chat pribadi; di grup tidak dinaikkan karena tidak diketahui apakah semua anggota sudah membaca), atau tanda seru merah (gagal). Membuka chat mengirim tanda "dibaca" ke pengirim.
 - **Pesan tersimpan lokal** di SQLite, jadi tidak hilang saat aplikasi ditutup. Pesan masuk disimpan dulu sebelum pustaka mengirim konfirmasi ke server (lewat `InboundDurabilityHook`).
-- **Logout**: mencabut perangkat dari akun, lalu menghapus sesi dan riwayat lokal.
+- **Logout**: mencabut perangkat dari akun, lalu menghapus sesi, riwayat, foto profil, dan lampiran lokal.
 
-### Belum ada (batasan MVP)
+### Belum ada
 
-Mengirim atau melihat gambar, video, stiker, dokumen, dan pesan suara; membalas, mengedit, atau menghapus pesan dari aplikasi ini (balasan dari orang lain tampil, tetapi belum bisa dibuat); reaksi; foto profil (avatar memakai siluet bawaan); memulai chat baru dengan nomor; panggilan; Status; Saluran; Komunitas; chat yang diarsipkan; notifikasi desktop. Ikon-ikon itu dan tombol lampiran, emoji, serta mikrofon sudah digambar agar tata letaknya sama dengan WhatsApp, tetapi tampil redup dan belum berfungsi (tooltip-nya menyebut "belum tersedia"). Emoji tampil monokrom (egui belum mendukung emoji berwarna).
+Daftar lengkap per fitur, beserta status dan rencana, ada di [docs/AUDIT-FITUR.md](docs/AUDIT-FITUR.md). Ringkasnya, yang belum ada: mengirim lampiran; membalas, mengedit, menghapus, meneruskan, atau memberi reaksi dari aplikasi ini; reaksi orang lain belum tampil; memutar video dan pesan suara di dalam aplikasi (saat ini dibuka di pemutar Windows); stiker bergerak tampil diam; memilih di polling; memuat pesan lebih lama dari 500 terakhir; indikator "sedang mengetik"; notifikasi desktop; memulai chat baru dengan nomor; panggilan; Status; Saluran; Komunitas; halaman pengaturan. Ikon yang belum berfungsi tampil redup dengan tooltip "belum tersedia". Pesan media yang tersimpan oleh versi sebelumnya tetap tampil sebagai penanda teks (mis. `[Gambar]`) karena data unduhannya tidak ikut tersimpan saat itu.
 
 ## Unduh dan jalankan (Windows 10/11, 64-bit)
 
@@ -73,8 +76,10 @@ Semua data ada di `%APPDATA%\Obrolan` (biasanya `C:\Users\<nama>\AppData\Roaming
 | `sesi.db` | Kunci dan sesi WhatsApp (**rahasia**) |
 | `riwayat.db` | Chat, pesan, dan nama kontak (tanpa enkripsi) |
 | `obrolan.log` | Log aplikasi (tanpa isi pesan); periksa dulu sebelum dibagikan |
+| `foto\` | Foto profil kontak dan grup (tembolok, diperbarui tiap 7 hari) |
+| `media\` | Lampiran yang sudah diunduh (foto, stiker, video, dokumen, pesan suara) |
 
-Folder bisa dipindah dengan variabel lingkungan `OBROLAN_DATA_DIR`. Untuk mengeluarkan akun dari aplikasi ini, pakai tombol **Keluar (logout)**. Pustaka hanya mencabut perangkat dari akun dan tidak menghapus kunci lokal, jadi aplikasi sendiri yang menghapus `sesi.db` dan `riwayat.db`. Bila berkas masih terkunci (mis. oleh antivirus), penghapusan dituntaskan otomatis saat aplikasi dibuka lagi.
+Folder bisa dipindah dengan variabel lingkungan `OBROLAN_DATA_DIR`. Untuk mengeluarkan akun dari aplikasi ini, pakai tombol **Keluar (logout)**. Pustaka hanya mencabut perangkat dari akun dan tidak menghapus kunci lokal, jadi aplikasi sendiri yang menghapus `sesi.db`, `riwayat.db`, `foto\`, dan `media\`. Bila berkas masih terkunci (mis. oleh antivirus), penghapusan dituntaskan otomatis saat aplikasi dibuka lagi.
 
 ## Kode QR tidak muncul atau koneksi lama
 

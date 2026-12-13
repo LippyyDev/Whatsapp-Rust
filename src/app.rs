@@ -789,13 +789,12 @@ impl ObrolanApp {
                 ui.add_space(14.0);
                 let mut tutup_arsip = false;
                 ui.horizontal(|ui| {
-                    if self.state.lihat_arsip {
-                        if icon_button(ui, pal, 36.0, |p, c| icons::kembali(p, c, 22.0, pal.text))
+                    if self.state.lihat_arsip
+                        && icon_button(ui, pal, 36.0, |p, c| icons::kembali(p, c, 22.0, pal.text))
                             .on_hover_text("Kembali ke Chat")
                             .clicked()
-                        {
-                            tutup_arsip = true;
-                        }
+                    {
+                        tutup_arsip = true;
                     }
                     ui.label(
                         RichText::new(if self.state.lihat_arsip {

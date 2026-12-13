@@ -1,0 +1,154 @@
+# Audit fitur: WhatsApp Desktop vs Obrolan
+
+Dokumen ini membandingkan fitur WhatsApp Desktop (Windows) dengan Obrolan,
+fitur demi fitur, lalu mencatat apakah pustaka `whatsapp-rust` 0.8 sudah
+menyediakan API-nya. Tujuannya supaya jelas apa yang sudah jalan, apa yang
+belum, dan apa yang memang tidak mungkin dari klien tidak resmi.
+
+Keterangan status:
+
+- ✅ **Ada**: sudah berfungsi di Obrolan.
+- 🟡 **Sebagian**: ada, tetapi belum selengkap WhatsApp.
+- ❌ **Belum**: belum dibuat di Obrolan.
+- ⛔ **Tidak bisa**: tidak tersedia untuk perangkat tertaut, atau pustaka belum mendukung.
+
+Kolom "Pustaka" merujuk ke `whatsapp-rust` 0.8: ✔ ada API-nya, ✖ tidak ada.
+
+Terakhir diperbarui bersama commit yang menambahkan arsip, sematkan, dan bisukan.
+
+## 1. Akun dan koneksi
+
+| Fitur | Status | Pustaka | Catatan |
+|---|---|---|---|
+| Tautkan dengan kode QR | ✅ | ✔ | QR di jendela, diperbarui otomatis. |
+| Tautkan dengan nomor telepon (kode 8 karakter) | ❌ | ✔ `PairingCode` | Tahap berikutnya. |
+| Sesi tersimpan, sambung ulang otomatis | ✅ | ✔ | `sesi.db` di `%APPDATA%\Obrolan`. |
+| Keluar (logout) dan hapus data lokal | ✅ | ✔ | Sesi, riwayat, foto, dan lampiran dihapus. |
+| Banyak akun dalam satu jendela | ❌ | ✔ (satu klien per akun) | Butuh pemilih akun. |
+| Kunci aplikasi (PIN/sandi) | ❌ | — | Fitur lokal; tahap berikutnya. |
+
+## 2. Daftar chat
+
+| Fitur | Status | Pustaka | Catatan |
+|---|---|---|---|
+| Daftar chat pribadi dan grup, urut terbaru | ✅ | ✔ | |
+| Nama kontak, subjek grup | ✅ | ✔ | Dari riwayat, buku kontak, daftar grup. |
+| Nomor lengkap untuk yang bukan kontak (`+62 812-…`) | ✅ | ✔ peta LID↔nomor | Dulu tampil "Kontak …1234". |
+| Foto profil | ✅ | ✔ `pictures().lookup` | Diperbaiki: dulu tidak pernah dicoba ulang setelah gagal saat aplikasi baru dibuka. |
+| Pratinjau pesan terakhir, centang, jam | ✅ | ✔ | Lampiran tampil sebagai "📷 Foto", "📄 nama.pdf", dll. |
+| Lencana jumlah belum dibaca | ✅ | ✔ | |
+| Cari chat (nama, isi, nomor) | ✅ | — | Nomor bisa dicari tanpa spasi/tanda hubung, juga `08…`. |
+| Filter Semua / Belum dibaca / Grup | ✅ | — | |
+| Filter Favorit, Daftar (label) | ❌ | ✔ label | |
+| Arsipkan / batalkan arsip | ✅ | ✔ `chat_actions().archive_chat` | Menu klik-kanan; ikut berubah di ponsel. |
+| Sematkan chat | ✅ | ✔ `pin_chat` | Chat disematkan di atas dengan ikon paku. |
+| Bisukan (8 jam, 1 minggu, selalu) | ✅ | ✔ `mute_chat_until` | Ikon bisu, lencana abu-abu. |
+| Tandai belum dibaca / sudah dibaca | ✅ | ✔ `mark_chat_as_read` | |
+| Hapus chat, kosongkan chat | ❌ | ✔ `delete_chat`, `clear_chat` | |
+| Kunci chat | ❌ | ✔ `lock_chat` | |
+| Indikator "sedang mengetik…" | ❌ | ✔ `ChatPresence` | Tahap berikutnya. |
+
+## 3. Percakapan dan pesan
+
+| Fitur | Status | Pustaka | Catatan |
+|---|---|---|---|
+| Kirim dan terima teks | ✅ | ✔ | |
+| Format teks (*tebal*, _miring_, ~coret~, ```mono```) | ✅ | — | |
+| Tautan bisa diklik | ✅ | — | |
+| Pratinjau tautan (judul + gambar) | ❌ | ✔ `ExtendedTextMessage` | |
+| Emoji berwarna | ✅ | — | Font Segoe UI Emoji. Urutan ZWJ (keluarga, warna kulit) dan bendera belum digabung menjadi satu gambar. |
+| Pemilih emoji | ❌ | — | |
+| Centang: terkirim, sampai, dibaca (biru) | ✅ | ✔ | |
+| Mengirim tanda "dibaca" ke pengirim | ✅ | ✔ `mark_as_read` | Saat chat dibuka. |
+| Balasan dengan kutipan (tampil) | ✅ | ✔ | |
+| Membalas dengan kutipan (kirim) | ❌ | ✔ `build_quote_context` | |
+| Pesan diteruskan (tampil) | ✅ | ✔ | |
+| Meneruskan pesan (kirim) | ❌ | ✔ `forward_message` | |
+| Pesan diedit (tampil) | ✅ | ✔ | |
+| Mengedit pesan sendiri | ❌ | ✔ `edit_message` | |
+| Pesan dihapus untuk semua (tampil) | ✅ | ✔ | |
+| Menghapus pesan (untuk saya / semua) | ❌ | ✔ `revoke_message`, `delete_message_for_me` | |
+| Reaksi emoji (tampil dan kirim) | ❌ | ✔ `send_reaction` | Tahap berikutnya. |
+| Bintangi pesan | ❌ | ✔ `star_message` | |
+| Sematkan pesan | ❌ | ✔ `pin_message` | |
+| Mention `@nama` | 🟡 | ✔ `mentioned_jid` | Teks tampil, belum disorot. |
+| Pesan sementara (disappearing) | 🟡 | ✔ | Pesan tampil; pengaturan timer belum ada. |
+| Pesan sekali lihat | ❌ | ✔ | |
+| Muat pesan lebih lama saat menggulir | ❌ | ✔ `fetch_message_history` | Saat ini 500 pesan terakhir per chat. |
+| Cari di dalam chat | ❌ | — | |
+
+## 4. Lampiran
+
+| Fitur | Status | Pustaka | Catatan |
+|---|---|---|---|
+| Foto (lihat) | ✅ | ✔ `download` | Diunduh otomatis saat terlihat; klik membuka ukuran penuh. |
+| Stiker (lihat) | 🟡 | ✔ | Tampil tanpa gelembung. Stiker bergerak tampil diam; stiker Lottie tampil sebagai penanda. |
+| Video, GIF (lihat) | 🟡 | ✔ | Gambar kecil + durasi; klik mengunduh dan membuka di pemutar Windows (belum diputar di dalam aplikasi). |
+| Pesan suara, audio | 🟡 | ✔ | Klik mengunduh dan membuka di pemutar Windows; belum ada gelombang suara dan pemutar di dalam aplikasi. |
+| Dokumen | ✅ | ✔ | Nama, jenis, halaman, ukuran; klik membuka dengan aplikasi bawaan. |
+| Lokasi | ✅ | — | Nama + alamat; klik membuka Google Maps. |
+| Kartu kontak | ✅ | — | |
+| Polling | 🟡 | ✔ `polls()` | Pertanyaan dan pilihan tampil; memilih dan hasil suara belum. |
+| Mengirim foto/dokumen/stiker/pesan suara | ❌ | ✔ `upload` + `media::*_message` | Tahap berikutnya. |
+| Pesan lama sebelum versi ini | ⛔ | — | Tersimpan sebagai penanda teks tanpa data unduhan; tautkan ulang untuk mengambil riwayat baru. |
+
+## 5. Grup dan komunitas
+
+| Fitur | Status | Pustaka | Catatan |
+|---|---|---|---|
+| Daftar grup yang diikuti | ✅ | ✔ | |
+| Nama dan avatar pengirim di grup | ✅ | ✔ | |
+| Info grup (anggota, admin, deskripsi) | ❌ | ✔ `fetch_metadata` | |
+| Buat grup, tambah/keluarkan anggota, keluar grup | ❌ | ✔ | |
+| Tautan undangan | ❌ | ✔ | |
+| Komunitas | ❌ | ✔ `community()` | Ikon di rel masih redup. |
+
+## 6. Status, saluran, panggilan
+
+| Fitur | Status | Pustaka | Catatan |
+|---|---|---|---|
+| Melihat status kontak | ❌ | ✔ (pesan `status@broadcast`) | Ikon di rel masih redup. |
+| Membuat status | ❌ | ✔ `status()` | |
+| Saluran (channels) | ❌ | ✔ `newsletter()` | Ikon di rel masih redup. |
+| Notifikasi panggilan masuk + tolak | ❌ | ✔ `IncomingCall`, `voip().reject` | Bisa dibuat. |
+| Panggilan suara/video | ⛔ | 🟡 fitur `voip` eksperimental | Belum layak untuk aplikasi ini. |
+
+## 7. Aplikasi desktop
+
+| Fitur | Status | Catatan |
+|---|---|---|
+| Tema gelap/terang ikut Windows, bilah judul ikut tema | ✅ | |
+| Notifikasi Windows untuk pesan baru | ❌ | Tahap berikutnya. |
+| Ikon di system tray | ❌ | |
+| Pengaturan (privasi, notifikasi, unduh otomatis, tema) | ❌ | Lihat `fetch_privacy_settings` / `set_privacy_setting` di pustaka. |
+| Profil sendiri (nama, info, foto) | ❌ | ✔ `profile()` |
+| Blokir kontak | ❌ | ✔ `blocking()` |
+| Pintasan keyboard | 🟡 | Enter kirim, Shift+Enter baris baru. |
+| Penginstal Windows | ✅ | NSIS, per pengguna. |
+
+## Rujukan klien lain
+
+Proyek lain yang dipakai sebagai pembanding fitur (bukan sumber kode):
+
+- **ZapFast** ([crmne/zapfast](https://github.com/crmne/zapfast), MIT):
+  klien egui di atas `whatsapp-rust`, sama seperti Obrolan. README-nya
+  menyebut balasan, edit, reaksi, teruskan, kirim foto/berkas/stiker/GIF/
+  polling/pesan suara, pemutaran video dan pesan suara di dalam aplikasi,
+  memuat riwayat lama saat menggulir, ekspor riwayat, beberapa akun, kunci
+  aplikasi/chat, notifikasi tray, tema kustom, dan bahasa Indonesia.
+- **rust-meow** ([thinkter/rust-meow](https://github.com/thinkter/rust-meow)):
+  klien Tauri dengan proses whatsmeow (Go).
+- **Papo** ([codeberg AmanoTeam/Papo](https://codeberg.org/AmanoTeam/Papo)):
+  klien GTK berbahasa Rust.
+- **wptui** ([Andiveli/wptui](https://github.com/Andiveli/wptui)):
+  klien terminal (Ratatui).
+
+## Urutan pengerjaan berikutnya
+
+1. Reaksi (tampil + kirim), balas dengan kutipan, hapus dan edit pesan
+   sendiri lewat menu klik-kanan pesan.
+2. Indikator "sedang mengetik…" dan notifikasi Windows untuk pesan baru.
+3. Kirim foto dan dokumen (tombol klip), lalu pesan suara.
+4. Muat pesan lebih lama saat menggulir ke atas.
+5. Status (lihat), info grup, profil sendiri, halaman Pengaturan.
+6. Panggilan: notifikasi panggilan masuk dan tombol tolak.
