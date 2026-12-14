@@ -19,6 +19,21 @@ fn glyph(p: &Painter, c: Pos2, s: f32, col: Color32, kode: char, isi: bool) {
     p.text(c, Align2::CENTER_CENTER, kode, FontId::new(s, family), col);
 }
 
+/// Panah ke bawah (pembuka menu pesan).
+pub fn panah_bawah(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    glyph(p, c, s, col, ikon::PANAH_BAWAH, false);
+}
+
+/// Bintang terisi (pesan berbintang).
+pub fn bintang(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    glyph(p, c, s, col, ikon::BINTANG_ISI, true);
+}
+
+/// Centang dalam lingkaran terisi (pesan terpilih).
+pub fn centang_bulat(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    glyph(p, c, s, col, ikon::CENTANG_BULAT, true);
+}
+
 /// Tutup (silang).
 pub fn tutup(p: &Painter, c: Pos2, s: f32, col: Color32) {
     glyph(p, c, s, col, ikon::TUTUP, false);

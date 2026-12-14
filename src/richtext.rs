@@ -12,6 +12,8 @@ pub struct Gaya {
     pub miring: bool,
     pub coret: bool,
     pub mono: bool,
+    /// Sebutan `@nama` (berwarna aksen, seperti WhatsApp).
+    pub sebutan: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,30 +240,35 @@ mod tests {
         miring: false,
         coret: false,
         mono: false,
+        sebutan: false,
     };
     const M: Gaya = Gaya {
         tebal: false,
         miring: true,
         coret: false,
         mono: false,
+        sebutan: false,
     };
     const C: Gaya = Gaya {
         tebal: false,
         miring: false,
         coret: true,
         mono: false,
+        sebutan: false,
     };
     const O: Gaya = Gaya {
         tebal: false,
         miring: false,
         coret: false,
         mono: true,
+        sebutan: false,
     };
     const B: Gaya = Gaya {
         tebal: false,
         miring: false,
         coret: false,
         mono: false,
+        sebutan: false,
     };
 
     #[test]

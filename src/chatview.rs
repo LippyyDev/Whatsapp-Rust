@@ -3,8 +3,8 @@
 use eframe::egui::epaint::PathShape;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos2, RichText, Sense,
-    Stroke, pos2, vec2,
+    self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, Pos2, Rect, RichText,
+    Sense, Stroke, pos2, vec2,
 };
 
 use crate::avatar::AvatarView;
@@ -13,7 +13,8 @@ use crate::icons;
 use crate::media::{self as lampiran, MediaSlot, MediaView};
 use crate::model::{
     ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameBook, Quote, SENDER_SAYA,
-    TEKS_DIHAPUS_MASUK, TEKS_DIHAPUS_SAYA, display_title, durasi, sender_label, ukuran_berkas,
+    TEKS_DIHAPUS_MASUK, TEKS_DIHAPUS_SAYA, display_sender, display_title, durasi, sender_label,
+    ukuran_berkas,
 };
 use crate::richtext::{self, Potongan};
 use crate::theme::{self, Palette};
@@ -51,7 +52,7 @@ pub fn job_dari_potongan(
         } else {
             theme::font(ukuran)
         };
-        let warna = if p.tautan.is_some() {
+        let warna = if p.tautan.is_some() || p.gaya.sebutan {
             pal.accent
         } else {
             pal.text
@@ -82,6 +83,97 @@ pub fn job_dari_potongan(
     job
 }
 
+/// Nama untuk sebutan `@angka` di teks pesan: nama kontak, atau nomor lengkap
+/// bila angkanya LID yang nomornya diketahui. `None` bila tidak dikenal.
+pub fn nama_sebutan(angka: &str, names: &NameBook) -> Option<String> {
+    for jid in [format!("{angka}@lid"), format!("{angka}@s.whatsapp.net")] {
+        if let Some(nama) = names.get(&jid) {
+            return Some(nama.to_owned());
+        }
+        if jid.ends_with("@lid")
+            && let Some(nomor) = crate::model::nomor_tampil(&jid, names)
+        {
+            return Some(nomor);
+        }
+    }
+    None
+}
+
+/// Mengganti `@angka` (sebutan WhatsApp, berisi ID pengguna) dengan
+/// `@Nama` dan menandainya agar berwarna aksen. Potongan tautan dibiarkan.
+pub fn ganti_sebutan(potongan: Vec<Potongan>, names: &NameBook) -> Vec<Potongan> {
+    let mut out = Vec::with_capacity(potongan.len());
+    for p in potongan {
+        if p.tautan.is_some() || !p.teks.contains('@') {
+            out.push(p);
+            continue;
+        }
+        let mut sisa = p.teks.as_str();
+        let mut biasa = String::new();
+        while let Some(i) = sisa.find('@') {
+            let setelah = &sisa[i + 1..];
+            let panjang = setelah.bytes().take_while(u8::is_ascii_digit).count();
+            // Sebutan: '@' di awal kata, diikuti sedikitnya 5 angka.
+            let awal_kata = sisa[..i]
+                .chars()
+                .last()
+                .is_none_or(|c| !c.is_alphanumeric())
+                && (biasa.is_empty() || !biasa.ends_with(|c: char| c.is_alphanumeric()));
+            if panjang >= 5 && awal_kata {
+                let angka = &setelah[..panjang];
+                biasa.push_str(&sisa[..i]);
+                if !biasa.is_empty() {
+                    out.push(Potongan {
+                        teks: std::mem::take(&mut biasa),
+                        gaya: p.gaya,
+                        tautan: None,
+                    });
+                }
+                let nama = nama_sebutan(angka, names).unwrap_or_else(|| angka.to_owned());
+                out.push(Potongan {
+                    teks: format!("@{nama}"),
+                    gaya: richtext::Gaya {
+                        sebutan: true,
+                        ..p.gaya
+                    },
+                    tautan: None,
+                });
+                sisa = &setelah[panjang..];
+            } else {
+                biasa.push_str(&sisa[..=i]);
+                sisa = setelah;
+            }
+        }
+        biasa.push_str(sisa);
+        if !biasa.is_empty() {
+            out.push(Potongan {
+                teks: biasa,
+                gaya: p.gaya,
+                tautan: None,
+            });
+        }
+    }
+    out
+}
+
+/// Teks polos dengan sebutan `@angka` diganti nama (untuk kutipan dan pratinjau).
+pub fn teks_sebutan(teks: &str, names: &NameBook) -> String {
+    if !teks.contains('@') {
+        return teks.to_owned();
+    }
+    ganti_sebutan(
+        vec![Potongan {
+            teks: teks.to_owned(),
+            gaya: Default::default(),
+            tautan: None,
+        }],
+        names,
+    )
+    .into_iter()
+    .map(|p| p.teks)
+    .collect()
+}
+
 /// Satu pesan di percakapan: gelembung, plus avatar pengirim di grup.
 #[allow(clippy::too_many_arguments)]
 pub fn message_row(
@@ -101,36 +193,133 @@ pub fn message_row(
     let lebar = ui.available_width() - slot_avatar;
     let porsi = 0.85 - 0.20 * ((lebar - 450.0) / 450.0).clamp(0.0, 1.0);
     let maks = (lebar * porsi).clamp(200.0, 900.0);
-    let rect = if msg.from_me {
-        ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
-            bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks)
-        })
-        .inner
-    } else {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if grup_masuk {
-                let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                if awal {
-                    view.gambar(ui, rect.center(), 14.0, &msg.sender, false, pal);
+    let gambar_baris = |ui: &mut egui::Ui| -> egui::Rect {
+        if msg.from_me {
+            ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
+                bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks)
+            })
+            .inner
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if grup_masuk {
+                    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    if awal {
+                        view.gambar(ui, rect.center(), 14.0, &msg.sender, false, pal);
+                    }
                 }
-            }
-            bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks)
-        })
-        .inner
+                bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks)
+            })
+            .inner
+        }
     };
+    let id = ui.scope_id().with(("pesan", &msg.id));
+
+    // Mode pilih: lingkaran centang di kiri, klik di mana saja pada baris.
+    if let Some(dipilih) = view.dipilih {
+        let terpilih = dipilih.contains(&msg.id);
+        let baris = ui.horizontal_top(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+            centang_pilih(ui.painter(), pal, r.center(), terpilih);
+            ui.vertical(|ui| gambar_baris(ui)).inner
+        });
+        let rect = baris.inner;
+        if !msg.reaksi.is_empty() {
+            gambar_reaksi(ui, pal, names, msg, rect);
+        }
+        let resp = ui.interact(baris.response.rect, id.with("pilih"), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked()
+            && let Some(aksi) = view.aksi
+        {
+            *aksi.borrow_mut() = Some(AksiPesan::TogglePilih(msg.clone()));
+        }
+        return;
+    }
+
+    let rect = gambar_baris(ui);
     if !msg.reaksi.is_empty() {
         gambar_reaksi(ui, pal, names, msg, rect);
     }
-    // Klik kanan pada gelembung: reaksi, balas, salin, edit, hapus.
-    if let Some(aksi) = view.aksi {
-        let resp = ui.interact(rect, ui.scope_id().with(("pesan", &msg.id)), Sense::click());
-        resp.context_menu(|ui| {
-            if let Some(a) = menu_pesan(ui, msg) {
-                *aksi.borrow_mut() = Some(a);
-                ui.close();
-            }
-        });
+    let Some(aksi) = view.aksi else {
+        return;
+    };
+    // Seperti WhatsApp Desktop: saat kursor di atas pesan, muncul panah ⌄ di
+    // pojok kanan atas gelembung (membuka menu) dan tombol emoji di sampingnya
+    // (membuka reaksi). Klik kanan juga membuka menu.
+    let r_emoji = Rect::from_center_size(
+        if msg.from_me {
+            pos2(rect.left() - 22.0, rect.center().y)
+        } else {
+            pos2(rect.right() + 22.0, rect.center().y)
+        },
+        vec2(28.0, 28.0),
+    );
+    let r_panah = Rect::from_min_size(
+        pos2(rect.right() - 30.0, rect.top() + 2.0),
+        vec2(28.0, 22.0),
+    );
+    let resp_bubble = ui.interact(rect, id, Sense::click());
+    let resp_panah = ui.interact(r_panah, id.with("panah"), Sense::click());
+    let resp_emoji = ui.interact(r_emoji, id.with("emoji"), Sense::click());
+    let ctx = ui.ctx().clone();
+    let id_menu = egui::Popup::default_response_id(&resp_panah);
+    let id_reaksi = egui::Popup::default_response_id(&resp_emoji);
+    let terbuka =
+        egui::Popup::is_id_open(&ctx, id_menu) || egui::Popup::is_id_open(&ctx, id_reaksi);
+    let hover = ui.rect_contains_pointer(rect.union(r_emoji));
+    if hover || terbuka {
+        let p = ui.painter();
+        p.rect_filled(
+            r_panah,
+            CornerRadius::same(8),
+            warna_gelembung(pal, msg).gamma_multiply(0.92),
+        );
+        icons::panah_bawah(p, r_panah.center(), 18.0, pal.text_secondary);
+        if !msg.deleted {
+            p.circle_filled(r_emoji.center(), 14.0, pal.pill_bg);
+            icons::emoji(p, r_emoji.center(), 18.0, pal.text_secondary);
+        }
+        if resp_panah.hovered() || resp_emoji.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+    let mut pilih = None;
+    egui::Popup::menu(&resp_panah).show(|ui| {
+        pilih = menu_pesan(ui, pal, names, msg, kind, id.with("emoji-menu"));
+        if pilih.is_some() {
+            ui.close();
+        }
+    });
+    if !msg.deleted {
+        egui::Popup::menu(&resp_emoji)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                pilih = bar_reaksi(ui, pal, msg, id.with("emoji-bar"));
+                if pilih.is_some() {
+                    ui.close();
+                }
+            });
+    }
+    resp_bubble.context_menu(|ui| {
+        pilih = menu_pesan(ui, pal, names, msg, kind, id.with("emoji-klik-kanan"));
+        if pilih.is_some() {
+            ui.close();
+        }
+    });
+    if pilih.is_some() {
+        *aksi.borrow_mut() = pilih;
+    }
+}
+
+/// Lingkaran centang mode pilih.
+fn centang_pilih(p: &egui::Painter, pal: &Palette, c: Pos2, terpilih: bool) {
+    if terpilih {
+        icons::centang_bulat(p, c, 24.0, pal.accent);
+    } else {
+        p.circle_stroke(c, 9.5, Stroke::new(1.6, pal.text_secondary));
     }
 }
 
@@ -138,10 +327,22 @@ pub fn message_row(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AksiPesan {
     Balas(ChatMessage),
+    /// Membalas pesan grup lewat chat pribadi dengan pengirimnya.
+    BalasPribadi(ChatMessage),
+    /// Membuka chat pribadi dengan JID ini.
+    KirimPesanKe(String),
     Salin(String),
     /// Emoji kosong berarti mencabut reaksi sendiri.
     Reaksi(ChatMessage, String),
+    /// Buka dialog teruskan untuk pesan-pesan ini.
+    Teruskan(Vec<ChatMessage>),
+    Bintangi(Vec<ChatMessage>, bool),
+    /// Masuk mode pilih dengan pesan ini terpilih.
+    Pilih(ChatMessage),
+    TogglePilih(ChatMessage),
     Edit(ChatMessage),
+    /// Buka dialog hapus untuk pesan-pesan ini.
+    Hapus(Vec<ChatMessage>),
     HapusUntukSaya(ChatMessage),
     HapusUntukSemua(ChatMessage),
 }
@@ -154,94 +355,144 @@ pub const REAKSI_CEPAT: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "
 pub const BATAS_EDIT: i64 = 15 * 60;
 pub const BATAS_HAPUS_SEMUA: i64 = 60 * 3600;
 
-fn menu_pesan(ui: &mut egui::Ui, msg: &ChatMessage) -> Option<AksiPesan> {
+/// Boleh dihapus untuk semua orang: pesan sendiri, belum dihapus, belum lama.
+pub fn bisa_hapus_untuk_semua(msg: &ChatMessage) -> bool {
+    msg.from_me && !msg.deleted && format::now_secs() - msg.timestamp < BATAS_HAPUS_SEMUA
+}
+
+/// Baris reaksi cepat dan tombol "+" yang membuka pemilih emoji lengkap.
+fn bar_reaksi(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    msg: &ChatMessage,
+    id: egui::Id,
+) -> Option<AksiPesan> {
     let mut aksi = None;
-    let umur = format::now_secs() - msg.timestamp;
-    if !msg.deleted {
-        let milik_saya = msg
-            .reaksi
-            .iter()
-            .find(|(_, siapa)| siapa == SENDER_SAYA)
-            .map(|(e, _)| e.as_str());
-        ui.horizontal(|ui| {
-            for emoji in REAKSI_CEPAT {
-                let dipilih = milik_saya == Some(emoji);
-                let tombol = egui::Button::new(
-                    RichText::new(emoji)
-                        .family(theme::emoji_family())
-                        .size(20.0),
-                )
-                .selected(dipilih)
-                .frame(dipilih);
-                if ui.add(tombol).clicked() {
-                    let e = if dipilih {
-                        String::new()
-                    } else {
-                        emoji.to_owned()
-                    };
-                    aksi = Some(AksiPesan::Reaksi(msg.clone(), e));
-                }
+    let milik_saya = msg
+        .reaksi
+        .iter()
+        .find(|(_, siapa)| siapa == SENDER_SAYA)
+        .map(|(e, _)| e.clone());
+    let mut lengkap: bool = ui.memory(|m| m.data.get_temp(id).unwrap_or(false));
+    ui.horizontal(|ui| {
+        for emoji in REAKSI_CEPAT {
+            let dipilih = milik_saya.as_deref() == Some(emoji);
+            let tombol = egui::Button::new(
+                RichText::new(emoji)
+                    .family(theme::emoji_family())
+                    .size(22.0),
+            )
+            .selected(dipilih)
+            .frame(dipilih)
+            .min_size(vec2(36.0, 36.0));
+            if ui.add(tombol).clicked() {
+                let e = if dipilih {
+                    String::new()
+                } else {
+                    emoji.to_owned()
+                };
+                aksi = Some(AksiPesan::Reaksi(msg.clone(), e));
             }
-        });
-        ui.separator();
-        if ui
-            .button(theme::label_ikon(
-                crate::ikon_fluent::BALAS,
-                "Balas",
-                ui.visuals().text_color(),
-            ))
+        }
+        if icon_tombol(ui, pal, crate::ikon_fluent::TAMBAH, lengkap)
+            .on_hover_text("Emoji lain")
             .clicked()
         {
+            lengkap = !lengkap;
+        }
+    });
+    ui.memory_mut(|m| m.data.insert_temp(id, lengkap));
+    if lengkap && let Some(e) = crate::emoji::pemilih(ui, pal, id.with("pemilih")) {
+        let sama = milik_saya.as_deref() == Some(e.as_str());
+        aksi = Some(AksiPesan::Reaksi(
+            msg.clone(),
+            if sama { String::new() } else { e },
+        ));
+    }
+    if aksi.is_some() {
+        ui.memory_mut(|m| m.data.insert_temp(id, false));
+    }
+    aksi
+}
+
+/// Tombol kecil berikon Fluent.
+fn icon_tombol(ui: &mut egui::Ui, pal: &Palette, kode: char, aktif: bool) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            RichText::new(kode.to_string())
+                .family(theme::ikon_family())
+                .size(20.0)
+                .color(pal.text_secondary),
+        )
+        .selected(aktif)
+        .min_size(vec2(36.0, 36.0)),
+    )
+}
+
+fn menu_pesan(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    names: &NameBook,
+    msg: &ChatMessage,
+    kind: ChatKind,
+    id_emoji: egui::Id,
+) -> Option<AksiPesan> {
+    use crate::ikon_fluent as ikon;
+    let mut aksi = None;
+    let umur = format::now_secs() - msg.timestamp;
+    let warna = ui.visuals().text_color();
+    let item = |ui: &mut egui::Ui, kode: char, teks: &str| {
+        ui.add(
+            egui::Button::new(theme::label_ikon(kode, teks, warna))
+                .frame(false)
+                .min_size(vec2(220.0, 32.0)),
+        )
+        .clicked()
+    };
+    if !msg.deleted {
+        aksi = bar_reaksi(ui, pal, msg, id_emoji);
+        ui.separator();
+        if item(ui, ikon::BALAS, "Balas") {
             aksi = Some(AksiPesan::Balas(msg.clone()));
         }
-        if !msg.text.is_empty()
-            && ui
-                .button(theme::label_ikon(
-                    crate::ikon_fluent::SALIN,
-                    "Salin",
-                    ui.visuals().text_color(),
-                ))
-                .clicked()
-        {
+        if kind == ChatKind::Group && !msg.from_me {
+            if item(ui, ikon::BALAS_PRIBADI, "Balas secara pribadi") {
+                aksi = Some(AksiPesan::BalasPribadi(msg.clone()));
+            }
+            let nama = display_sender(msg, names);
+            if item(ui, ikon::CHAT, &format!("Kirim pesan ke {nama}")) {
+                aksi = Some(AksiPesan::KirimPesanKe(msg.sender.clone()));
+            }
+        }
+        if !msg.text.is_empty() && item(ui, ikon::SALIN, "Salin") {
             aksi = Some(AksiPesan::Salin(msg.text.clone()));
+        }
+        if item(ui, ikon::TERUSKAN, "Teruskan") {
+            aksi = Some(AksiPesan::Teruskan(vec![msg.clone()]));
+        }
+        let (label, ya) = if msg.starred {
+            ("Hapus bintang", false)
+        } else {
+            ("Bintangi", true)
+        };
+        if item(ui, ikon::BINTANG, label) {
+            aksi = Some(AksiPesan::Bintangi(vec![msg.clone()], ya));
         }
         if msg.from_me
             && msg.media.is_none()
             && !msg.text.is_empty()
             && umur < BATAS_EDIT
-            && ui
-                .button(theme::label_ikon(
-                    crate::ikon_fluent::EDIT,
-                    "Edit",
-                    ui.visuals().text_color(),
-                ))
-                .clicked()
+            && item(ui, ikon::EDIT, "Edit")
         {
             aksi = Some(AksiPesan::Edit(msg.clone()));
         }
     }
-    if ui
-        .button(theme::label_ikon(
-            crate::ikon_fluent::HAPUS,
-            "Hapus untuk saya",
-            ui.visuals().text_color(),
-        ))
-        .clicked()
-    {
-        aksi = Some(AksiPesan::HapusUntukSaya(msg.clone()));
+    if item(ui, ikon::PILIH, "Pilih") {
+        aksi = Some(AksiPesan::Pilih(msg.clone()));
     }
-    if msg.from_me
-        && !msg.deleted
-        && umur < BATAS_HAPUS_SEMUA
-        && ui
-            .button(theme::label_ikon(
-                crate::ikon_fluent::HAPUS,
-                "Hapus untuk semua orang",
-                ui.visuals().text_color(),
-            ))
-            .clicked()
-    {
-        aksi = Some(AksiPesan::HapusUntukSemua(msg.clone()));
+    ui.separator();
+    if item(ui, ikon::HAPUS, "Hapus") {
+        aksi = Some(AksiPesan::Hapus(vec![msg.clone()]));
     }
     aksi
 }
@@ -377,7 +628,7 @@ fn bubble(
         let job = job_dari_potongan(&p, pal, 14.5, maks_dalam - 22.0);
         (p, ui.painter().layout_job(job), 14.5)
     } else {
-        let p = richtext::urai(&msg.text);
+        let p = ganti_sebutan(richtext::urai(&msg.text), names);
         let job = job_dari_potongan(&p, pal, 14.5, maks_dalam);
         (p, ui.painter().layout_job(job), 14.5)
     };
@@ -394,7 +645,12 @@ fn bubble(
     });
     let lebar_diedit = galley_diedit.as_ref().map_or(0.0, |g| g.size().x + 5.0);
     let lebar_centang = if msg.from_me { 4.0 + 17.0 } else { 0.0 };
-    let lebar_meta = lebar_diedit + galley_jam.size().x + lebar_centang;
+    let lebar_bintang = if msg.starred && !msg.deleted {
+        16.0
+    } else {
+        0.0
+    };
+    let lebar_meta = lebar_bintang + lebar_diedit + galley_jam.size().x + lebar_centang;
     let tinggi_meta = 14.0;
     let lebar_baris_akhir = galley_isi.rows.last().map_or(0.0, |r| r.rect().width())
         + if msg.deleted { 22.0 } else { 0.0 };
@@ -441,7 +697,7 @@ fn bubble(
         );
         let gt = galley_ringkas(
             ui,
-            &q.text,
+            &teks_sebutan(&q.text, names),
             theme::font(13.0),
             pal.text_secondary,
             lebar_dalam_kutipan,
@@ -578,6 +834,10 @@ fn bubble(
                 let painter = ui.painter();
                 let y = bawah - tinggi_meta / 2.0 + 1.0;
                 let mut x = kanan - lebar_meta;
+                if lebar_bintang > 0.0 {
+                    icons::bintang(painter, pos2(x + 6.0, y), 13.0, pal.text_secondary);
+                    x += lebar_bintang;
+                }
                 if let Some(g) = galley_diedit {
                     let lebar = g.size().x;
                     painter.galley(pos2(x, y - g.size().y / 2.0), g, pal.text_secondary);
@@ -1159,7 +1419,7 @@ fn kotak_kutipan(
                 }
                 let g = galley_ringkas(
                     ui,
-                    &q.text,
+                    &teks_sebutan(&q.text, names),
                     theme::font(13.0),
                     pal.text_secondary,
                     lebar_teks,
@@ -1198,6 +1458,32 @@ mod tests {
         assert_ne!(tautan.format.underline, Stroke::NONE);
         assert_eq!(job.sections[0].format.underline, Stroke::NONE);
         assert_eq!(job.wrap.max_width, 300.0);
+    }
+
+    #[test]
+    fn sebutan_diganti_nama_atau_nomor() {
+        let mut names = NameBook::new();
+        names.offer(
+            "138470416716023@lid",
+            "Chairul S2",
+            crate::model::NameSource::Riwayat,
+        );
+        names.set_alias("555666777888@lid", "6285397606282@s.whatsapp.net");
+        let p = ganti_sebutan(
+            richtext::urai("@138470416716023 apaji, @555666777888 dan @99999999 a@12345"),
+            &names,
+        );
+        let teks: String = p.iter().map(|x| x.teks.as_str()).collect();
+        assert_eq!(
+            teks,
+            "@Chairul S2 apaji, @+62 853-9760-6282 dan @99999999 a@12345"
+        );
+        assert!(p[0].gaya.sebutan);
+        assert_eq!(p[0].teks, "@Chairul S2");
+        assert!(!p[1].gaya.sebutan);
+        // Angka tak dikenal tetap ditandai sebagai sebutan; surel tidak.
+        assert!(p.iter().any(|x| x.gaya.sebutan && x.teks == "@99999999"));
+        assert!(!p.iter().any(|x| x.gaya.sebutan && x.teks.contains("12345")));
     }
 
     #[test]

@@ -14,6 +14,13 @@ pub enum Command {
     },
     /// Beri (atau cabut, bila `emoji` kosong) reaksi pada sebuah pesan.
     Reaksi { target: TargetPesan, emoji: String },
+    /// Beri atau cabut bintang sebuah pesan (ikut ke ponsel).
+    Bintangi { target: TargetPesan, ya: bool },
+    /// Teruskan pesan ke chat-chat lain.
+    Teruskan {
+        target: TargetPesan,
+        ke: Vec<ChatId>,
+    },
     /// Ubah isi pesan teks milik sendiri.
     EditPesan { target: TargetPesan, text: String },
     /// Hapus pesan: untuk semua orang (pesan sendiri) atau untuk saya.

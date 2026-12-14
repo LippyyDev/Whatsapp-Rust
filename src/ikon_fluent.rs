@@ -30,6 +30,15 @@ pub const SALIN: char = '\u{F32C}';
 pub const BALAS: char = '\u{F178}';
 pub const EDIT: char = '\u{F3DE}';
 pub const HAPUS: char = '\u{F34D}';
+pub const BINTANG: char = '\u{F710}';
+pub const PILIH: char = '\u{F28E}';
+pub const BALAS_PRIBADI: char = '\u{F5C5}';
+pub const PANGGILAN_MASUK: char = '\u{F24C}';
+pub const PANGGILAN_KELUAR: char = '\u{F250}';
+pub const PANGGILAN_TAK_TERJAWAB: char = '\u{F24E}';
+pub const GRUP: char = '\u{F5A9}';
+pub const MATA: char = '\u{E5F3}';
+pub const PANAH_BAWAH: char = '\u{F2A4}';
 
 // Gaya terisi (font fluent-filled.ttf).
 pub const CHAT_ISI: char = '\u{F287}';
@@ -37,6 +46,8 @@ pub const KIRIM: char = '\u{F6A3}';
 pub const LOKASI: char = '\u{F503}';
 pub const PUTAR: char = '\u{F610}';
 pub const SEMATKAN_ISI: char = '\u{F60C}';
+pub const BINTANG_ISI: char = '\u{F719}';
+pub const CENTANG_BULAT: char = '\u{F299}';
 
 /// Semua ikon: (nama, karakter, gaya terisi?). Dipakai uji.
 pub const SEMUA: &[(&str, char, bool)] = &[
@@ -69,9 +80,20 @@ pub const SEMUA: &[(&str, char, bool)] = &[
     ("BALAS", BALAS, false),
     ("EDIT", EDIT, false),
     ("HAPUS", HAPUS, false),
+    ("BINTANG", BINTANG, false),
+    ("PILIH", PILIH, false),
+    ("BALAS_PRIBADI", BALAS_PRIBADI, false),
+    ("PANGGILAN_MASUK", PANGGILAN_MASUK, false),
+    ("PANGGILAN_KELUAR", PANGGILAN_KELUAR, false),
+    ("PANGGILAN_TAK_TERJAWAB", PANGGILAN_TAK_TERJAWAB, false),
+    ("GRUP", GRUP, false),
+    ("MATA", MATA, false),
+    ("PANAH_BAWAH", PANAH_BAWAH, false),
     ("CHAT_ISI", CHAT_ISI, true),
     ("KIRIM", KIRIM, true),
     ("LOKASI", LOKASI, true),
     ("PUTAR", PUTAR, true),
     ("SEMATKAN_ISI", SEMATKAN_ISI, true),
+    ("BINTANG_ISI", BINTANG_ISI, true),
+    ("CENTANG_BULAT", CENTANG_BULAT, true),
 ];

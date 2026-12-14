@@ -12,17 +12,19 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
     AksiChat, ChatId, ChatKind, ChatMessage, ChatSummary, InfoMedia, JenisMedia, MessageStatus,
-    NameBook, NameSource, PengaturanChat, Quote, should_replace_name,
+    NameBook, NameSource, PengaturanChat, Quote, SENDER_SAYA, should_replace_name,
 };
 
 const FLAG_DITERUSKAN: i64 = 1;
 const FLAG_DIEDIT: i64 = 2;
 const FLAG_DIHAPUS: i64 = 4;
+const FLAG_BINTANG: i64 = 8;
 
 fn flags_dari(m: &ChatMessage) -> i64 {
     (if m.forwarded { FLAG_DITERUSKAN } else { 0 })
         | (if m.edited { FLAG_DIEDIT } else { 0 })
         | (if m.deleted { FLAG_DIHAPUS } else { 0 })
+        | (if m.starred { FLAG_BINTANG } else { 0 })
 }
 
 const VERSI_SKEMA: i64 = 6;
@@ -483,6 +485,7 @@ impl Store {
                     _ => None,
                 },
                 forwarded: r.get::<_, i64>(9)? & FLAG_DITERUSKAN != 0,
+                starred: r.get::<_, i64>(9)? & FLAG_BINTANG != 0,
                 edited: r.get::<_, i64>(9)? & FLAG_DIEDIT != 0,
                 deleted: r.get::<_, i64>(9)? & FLAG_DIHAPUS != 0,
                 media: match r.get::<_, Option<i64>>(10)?.and_then(JenisMedia::from_code) {
@@ -555,6 +558,80 @@ impl Store {
                 params![chat_id, msg_id, reactor, emoji, ts],
             )?
         };
+        Ok(n > 0)
+    }
+
+    /// Menandai/mencabut bintang sebuah pesan. `true` bila berubah.
+    pub fn set_bintang(&self, chat_id: &str, msg_id: &str, ya: bool) -> StoreResult<bool> {
+        let n = self.conn.execute(
+            "UPDATE messages SET flags = CASE WHEN ?3 THEN flags | ?4 ELSE flags & ~?4 END
+             WHERE chat_id = ?1 AND msg_id = ?2 AND ((flags & ?4) <> 0) <> ?3",
+            params![chat_id, msg_id, ya, FLAG_BINTANG],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Isi pesan untuk diteruskan: teksnya, dan pesan lampiran asli bila ada.
+    pub fn isi_untuk_diteruskan(
+        &self,
+        chat_id: &str,
+        msg_id: &str,
+    ) -> StoreResult<Option<(String, Option<Vec<u8>>)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT body, media_proto FROM messages
+                 WHERE chat_id = ?1 AND msg_id = ?2 AND (flags & ?3) = 0 LIMIT 1",
+                params![chat_id, msg_id, FLAG_DIHAPUS],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Menyalin pesan sebagai pesan keluar yang diteruskan ke chat lain
+    /// (dengan ID baru dari server), lengkap dengan lampirannya.
+    pub fn salin_terusan(
+        &mut self,
+        dari_chat: &str,
+        msg_id: &str,
+        ke_chat: &str,
+        id_baru: &str,
+        ts: i64,
+    ) -> StoreResult<bool> {
+        let Some(kind) = ChatKind::from_jid(ke_chat) else {
+            return Ok(false);
+        };
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "INSERT OR IGNORE INTO messages
+                (chat_id, msg_id, sender, sender_name, from_me, body, ts, status, is_read,
+                 quote_sender, quote_text, flags,
+                 media_kind, media_thumb, media_w, media_h, media_secs, media_name,
+                 media_size, media_detail, media_anim, media_proto)
+             SELECT ?3, ?4, ?5, NULL, 1, body, ?6, ?7, 1, NULL, NULL, ?8,
+                    media_kind, media_thumb, media_w, media_h, media_secs, media_name,
+                    media_size, media_detail, media_anim, media_proto
+             FROM messages WHERE chat_id = ?1 AND msg_id = ?2 LIMIT 1",
+            params![
+                dari_chat,
+                msg_id,
+                ke_chat,
+                id_baru,
+                SENDER_SAYA,
+                ts,
+                MessageStatus::Terkirim.code(),
+                FLAG_DITERUSKAN
+            ],
+        )?;
+        if n > 0 {
+            tx.execute(
+                "INSERT INTO chats(id, kind, last_ts, preview) VALUES (?1, ?2, ?3, '')
+                 ON CONFLICT(id) DO UPDATE SET last_ts = MAX(chats.last_ts, excluded.last_ts)",
+                params![ke_chat, kind.code(), ts],
+            )?;
+            refresh_preview(&tx, ke_chat)?;
+        }
+        tx.commit()?;
         Ok(n > 0)
     }
 
@@ -1285,6 +1362,29 @@ mod tests {
         assert!(s.hapus_pesan(BUDI, "a").unwrap());
         assert!(s.load_messages(BUDI, 10).unwrap().is_empty());
         assert_eq!(s.load_chats().unwrap()[0].preview, "");
+    }
+
+    #[test]
+    fn bintang_dan_isi_untuk_diteruskan() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "penting", false))
+            .unwrap();
+        assert!(s.set_bintang(BUDI, "a", true).unwrap());
+        assert!(!s.set_bintang(BUDI, "a", true).unwrap());
+        assert!(s.load_messages(BUDI, 5).unwrap()[0].starred);
+        assert!(s.set_bintang(BUDI, "a", false).unwrap());
+        assert!(!s.load_messages(BUDI, 5).unwrap()[0].starred);
+        assert_eq!(
+            s.isi_untuk_diteruskan(BUDI, "a").unwrap(),
+            Some(("penting".to_owned(), None))
+        );
+        assert_eq!(s.isi_untuk_diteruskan(BUDI, "x").unwrap(), None);
+        // Salinan terusan muncul di chat tujuan sebagai pesan keluar.
+        assert!(s.salin_terusan(BUDI, "a", GRUP, "BARU1", 50).unwrap());
+        let m = &s.load_messages(GRUP, 5).unwrap()[0];
+        assert!(m.from_me && m.forwarded);
+        assert_eq!(m.text, "penting");
+        assert_eq!(s.load_chats().unwrap()[0].id, GRUP);
     }
 
     #[test]

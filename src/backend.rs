@@ -499,6 +499,18 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             }
         }
         Event::Receipt(receipt) => proses_receipt(&shared, receipt).await,
+        Event::StarUpdate(u) => {
+            let ya = u.action.starred.unwrap_or(false);
+            let (jid, id) = (u.chat_jid.to_non_ad_string(), u.message_id.clone());
+            let hasil = db(&shared.store, move |s| {
+                let chat = s.chat_kanonik(&jid)?;
+                s.set_bintang(&chat, &id, ya)
+            })
+            .await;
+            if let Ok(true) = hasil {
+                emit.emit(BackendEvent::Reload);
+            }
+        }
         Event::ArchiveUpdate(u) => {
             let aksi = AksiChat::Arsipkan(u.action.archived.unwrap_or(false));
             atur_dari_ponsel(&shared, &u.jid, aksi, u.timestamp.as_secs()).await;
@@ -683,6 +695,8 @@ async fn after_fatal(
             },
             Command::SendText { .. }
             | Command::Reaksi { .. }
+            | Command::Bintangi { .. }
+            | Command::Teruskan { .. }
             | Command::EditPesan { .. }
             | Command::HapusPesan { .. } => emit.emit(BackendEvent::Notice(
                 "Belum tersambung, pesan tidak dikirim.".into(),
@@ -1243,6 +1257,12 @@ async fn run_session(
                 Some(Command::Reaksi { target, emoji }) => {
                     sends.spawn(kirim_reaksi(client.clone(), shared.clone(), target, emoji));
                 }
+                Some(Command::Bintangi { target, ya }) => {
+                    sends.spawn(bintangi(client.clone(), shared.clone(), target, ya));
+                }
+                Some(Command::Teruskan { target, ke }) => {
+                    sends.spawn(teruskan(client.clone(), shared.clone(), target, ke));
+                }
                 Some(Command::EditPesan { target, text }) => {
                     sends.spawn(edit_pesan(client.clone(), shared.clone(), target, text));
                 }
@@ -1428,6 +1448,116 @@ async fn kirim_reaksi(
             .emit
             .emit(BackendEvent::Notice(format!("Reaksi gagal dikirim: {e}"))),
     }
+}
+
+async fn bintangi(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    target: crate::events::TargetPesan,
+    ya: bool,
+) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let hasil = async {
+        let r = RujukanPesan::dari(&target)?;
+        let aksi = client.chat_actions();
+        if ya {
+            aksi.star_message(&r.rujukan()?).await
+        } else {
+            aksi.unstar_message(&r.rujukan()?).await
+        }
+        .map_err(|e| e.to_string())
+    }
+    .await;
+    match hasil {
+        Ok(()) => {
+            let t = target.clone();
+            if db(&shared.store, move |s| {
+                s.set_bintang(&t.chat_id, &t.msg_id, ya)
+            })
+            .await
+            .is_ok()
+            {
+                shared.emit.emit(BackendEvent::Reload);
+            }
+        }
+        Err(e) => shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Bintang gagal diubah: {e}"))),
+    }
+}
+
+/// Meneruskan pesan ke beberapa chat. Lampiran diteruskan dari berkas yang
+/// sama di server (tidak diunggah ulang).
+async fn teruskan(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    target: crate::events::TargetPesan,
+    ke: Vec<ChatId>,
+) {
+    use whatsapp_rust::waproto::protobuf::Message as _;
+    if !harus_online(&shared) {
+        return;
+    }
+    let (c, m) = (target.chat_id.clone(), target.msg_id.clone());
+    let isi = match db(&shared.store, move |s| s.isi_untuk_diteruskan(&c, &m)).await {
+        Ok(Some(isi)) => isi,
+        _ => {
+            shared.emit.emit(BackendEvent::Notice(
+                "Pesan ini tidak bisa diteruskan.".into(),
+            ));
+            return;
+        }
+    };
+    let pesan = match isi {
+        (_, Some(proto)) => match wa::Message::decode_from_slice(&proto) {
+            Ok(m) => m,
+            Err(e) => {
+                shared
+                    .emit
+                    .emit(BackendEvent::Notice(format!("Lampiran rusak: {e}")));
+                return;
+            }
+        },
+        (teks, None) => wa::Message::text(teks),
+    };
+    let mut gagal = 0;
+    for tujuan in &ke {
+        let Ok(jid) = tujuan.parse::<Jid>() else {
+            gagal += 1;
+            continue;
+        };
+        match client.forward_message(jid, &pesan).await {
+            Ok(hasil) => {
+                let (c, m, t) = (
+                    target.chat_id.clone(),
+                    target.msg_id.clone(),
+                    tujuan.clone(),
+                );
+                let id_baru = hasil.message_id.as_str().to_owned();
+                let ts = now_secs();
+                if let Err(e) = db(&shared.store, move |s| {
+                    s.salin_terusan(&c, &m, &t, &id_baru, ts)
+                })
+                .await
+                {
+                    log::warn!("pesan terusan tidak tersimpan lokal: {e}");
+                }
+            }
+            Err(e) => {
+                log::warn!("gagal meneruskan ke {tujuan}: {e}");
+                gagal += 1;
+            }
+        }
+    }
+    shared.emit.emit(BackendEvent::Reload);
+    let pesan_notice = if gagal == 0 {
+        format!("Pesan diteruskan ke {} chat.", ke.len())
+    } else {
+        format!("{gagal} dari {} penerusan gagal.", ke.len())
+    };
+    shared.emit.emit(BackendEvent::Notice(pesan_notice));
 }
 
 async fn edit_pesan(

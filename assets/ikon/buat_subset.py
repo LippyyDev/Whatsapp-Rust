@@ -50,6 +50,15 @@ REGULAR = {
     "BALAS": "ArrowReply24Regular",
     "EDIT": "Edit24Regular",
     "HAPUS": "Delete24Regular",
+    "BINTANG": "Star24Regular",
+    "PILIH": "CheckboxChecked24Regular",
+    "BALAS_PRIBADI": "PersonArrowLeft24Regular",
+    "PANGGILAN_MASUK": "CallInbound24Regular",
+    "PANGGILAN_KELUAR": "CallOutbound24Regular",
+    "PANGGILAN_TAK_TERJAWAB": "CallMissed24Regular",
+    "GRUP": "People24Regular",
+    "MATA": "Eye24Regular",
+    "PANAH_BAWAH": "ChevronDown24Regular",
 }
 FILLED = {
     "CHAT_ISI": "Chat24Filled",
@@ -57,6 +66,8 @@ FILLED = {
     "LOKASI": "Location24Filled",
     "PUTAR": "Play24Filled",
     "SEMATKAN_ISI": "Pin24Filled",
+    "BINTANG_ISI": "Star24Filled",
+    "CENTANG_BULAT": "CheckmarkCircle24Filled",
 }
 
 

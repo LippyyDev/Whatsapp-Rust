@@ -3,7 +3,7 @@
 //! meneruskan klik pengguna.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
@@ -70,6 +70,24 @@ pub struct ObrolanApp {
     balas: Option<ChatMessage>,
     /// Pesan sendiri yang sedang diedit.
     edit: Option<ChatMessage>,
+    /// Mode pilih: ID pesan terpilih di chat terbuka.
+    dipilih: Option<HashSet<String>>,
+    /// Dialog "Hapus pesan?" yang sedang terbuka.
+    dialog_hapus: Option<Vec<ChatMessage>>,
+    /// Dialog teruskan yang sedang terbuka.
+    dialog_teruskan: Option<DialogTeruskan>,
+}
+
+/// Isi dialog teruskan.
+struct DialogTeruskan {
+    pesan: Vec<ChatMessage>,
+    tujuan: Vec<String>,
+    cari: String,
+}
+
+/// Esc ditekan (menutup dialog).
+fn ui_escape(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
 impl ObrolanApp {
@@ -97,6 +115,9 @@ impl ObrolanApp {
             thumbs: RefCell::new(HashMap::new()),
             balas: None,
             edit: None,
+            dipilih: None,
+            dialog_hapus: None,
+            dialog_teruskan: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -330,6 +351,7 @@ impl ObrolanApp {
         };
         if self.state.open.as_ref().is_none_or(|o| o.id != chat.id) {
             self.balas = None;
+            self.dipilih = None;
             if self.edit.take().is_some() {
                 self.input.clear();
             }
@@ -350,6 +372,16 @@ impl ObrolanApp {
                 self.balas = Some(m);
                 ctx.memory_mut(|mem| mem.request_focus(id_kotak_pesan()));
             }
+            AksiPesan::BalasPribadi(m) => {
+                self.buka_chat_dengan(&m.sender.clone());
+                self.edit = None;
+                self.balas = Some(m);
+                ctx.memory_mut(|mem| mem.request_focus(id_kotak_pesan()));
+            }
+            AksiPesan::KirimPesanKe(jid) => {
+                self.buka_chat_dengan(&jid);
+                ctx.memory_mut(|mem| mem.request_focus(id_kotak_pesan()));
+            }
             AksiPesan::Salin(teks) => ctx.copy_text(teks),
             AksiPesan::Edit(m) => {
                 self.balas = None;
@@ -361,6 +393,33 @@ impl ObrolanApp {
                 target: TargetPesan::dari(&m),
                 emoji,
             }),
+            AksiPesan::Teruskan(pesan) => {
+                self.dialog_teruskan = Some(DialogTeruskan {
+                    pesan,
+                    tujuan: Vec::new(),
+                    cari: String::new(),
+                });
+            }
+            AksiPesan::Bintangi(pesan, ya) => {
+                for m in pesan.iter().filter(|m| m.starred != ya && !m.deleted) {
+                    self.command(Command::Bintangi {
+                        target: TargetPesan::dari(m),
+                        ya,
+                    });
+                }
+                self.dipilih = None;
+            }
+            AksiPesan::Pilih(m) => {
+                self.dipilih = Some(std::iter::once(m.id).collect());
+            }
+            AksiPesan::TogglePilih(m) => {
+                if let Some(dipilih) = &mut self.dipilih
+                    && !dipilih.remove(&m.id)
+                {
+                    dipilih.insert(m.id);
+                }
+            }
+            AksiPesan::Hapus(pesan) => self.dialog_hapus = Some(pesan),
             AksiPesan::HapusUntukSaya(m) => self.command(Command::HapusPesan {
                 target: TargetPesan::dari(&m),
                 untuk_semua: false,
@@ -371,6 +430,252 @@ impl ObrolanApp {
                 untuk_semua: true,
                 ts: m.timestamp,
             }),
+        }
+    }
+
+    /// Membuka (atau membuat) chat pribadi dengan sebuah JID. LID yang
+    /// nomornya diketahui dibuka sebagai chat nomor telepon.
+    fn buka_chat_dengan(&mut self, jid: &str) {
+        let id = self.state.names.nomor_jid(jid).unwrap_or(jid).to_owned();
+        if !self.state.chats.iter().any(|c| c.id == id) {
+            if let Err(e) = lock_store(&self.store).ensure_chat(&id, ChatKind::Direct) {
+                self.state
+                    .apply(BackendEvent::Notice(format!("Chat tidak bisa dibuat: {e}")));
+                return;
+            }
+            self.reload_from_store();
+        }
+        self.state.lihat_arsip = false;
+        self.open_chat_by_id(&id);
+    }
+
+    /// Pesan-pesan yang sedang dipilih (mode pilih), urut seperti di chat.
+    fn pesan_terpilih(&self) -> Vec<ChatMessage> {
+        match (&self.dipilih, &self.state.open) {
+            (Some(ids), Some(open)) => open
+                .messages
+                .iter()
+                .filter(|m| ids.contains(&m.id))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Bilah bawah saat mode pilih: jumlah terpilih dan aksinya.
+    fn bilah_pilih(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let terpilih = self.pesan_terpilih();
+        let mut aksi = None;
+        let mut batal = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        ui.horizontal(|ui| {
+            ui.set_min_height(44.0);
+            if icon_button(ui, pal, 40.0, |p, c| {
+                icons::tutup(p, c, 22.0, pal.text_secondary)
+            })
+            .on_hover_text("Batal (Esc)")
+            .clicked()
+            {
+                batal = true;
+            }
+            ui.label(
+                RichText::new(format!("{} dipilih", terpilih.len()))
+                    .size(15.0)
+                    .color(pal.text),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ada = !terpilih.is_empty();
+                let tombol = |ui: &mut egui::Ui, kode: char, tip: &str| {
+                    ui.add_enabled(
+                        ada,
+                        egui::Button::new(
+                            RichText::new(kode.to_string())
+                                .family(theme::ikon_family())
+                                .size(22.0)
+                                .color(pal.text_secondary),
+                        )
+                        .frame(false)
+                        .min_size(vec2(40.0, 40.0)),
+                    )
+                    .on_hover_text(tip)
+                    .clicked()
+                };
+                if tombol(ui, ikon::HAPUS, "Hapus") {
+                    aksi = Some(AksiPesan::Hapus(terpilih.clone()));
+                }
+                if tombol(ui, ikon::TERUSKAN, "Teruskan") {
+                    aksi = Some(AksiPesan::Teruskan(terpilih.clone()));
+                }
+                let semua_bintang = terpilih.iter().all(|m| m.starred);
+                if tombol(
+                    ui,
+                    ikon::BINTANG,
+                    if semua_bintang {
+                        "Hapus bintang"
+                    } else {
+                        "Bintangi"
+                    },
+                ) {
+                    aksi = Some(AksiPesan::Bintangi(terpilih.clone(), !semua_bintang));
+                }
+                if tombol(ui, ikon::SALIN, "Salin") {
+                    let teks: Vec<&str> = terpilih
+                        .iter()
+                        .filter(|m| !m.deleted && !m.text.is_empty())
+                        .map(|m| m.text.as_str())
+                        .collect();
+                    aksi = Some(AksiPesan::Salin(teks.join("\n")));
+                }
+            });
+        });
+        if batal {
+            self.dipilih = None;
+        }
+        if let Some(a) = aksi {
+            if matches!(a, AksiPesan::Salin(_)) {
+                self.dipilih = None;
+            }
+            self.jalankan_aksi_pesan(ui.ctx(), a);
+        }
+    }
+
+    /// Dialog "Hapus pesan?" seperti WhatsApp.
+    fn dialog_hapus_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(pesan) = self.dialog_hapus.clone() else {
+            return;
+        };
+        let untuk_semua = !pesan.is_empty() && pesan.iter().all(chatview::bisa_hapus_untuk_semua);
+        let mut pilihan: Option<Option<bool>> = None;
+        egui::Modal::new(egui::Id::unique(("dialog", "hapus"))).show(ctx, |ui| {
+            ui.set_width(380.0);
+            let judul = if pesan.len() == 1 {
+                "Hapus pesan?".to_owned()
+            } else {
+                format!("Hapus {} pesan?", pesan.len())
+            };
+            ui.label(
+                RichText::new(judul)
+                    .font(theme::font_semibold(17.0))
+                    .color(pal.text),
+            );
+            ui.add_space(14.0);
+            ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
+                if untuk_semua && primary_button(ui, pal, "Hapus untuk semua orang").clicked() {
+                    pilihan = Some(Some(true));
+                }
+                if primary_button(ui, pal, "Hapus untuk saya").clicked() {
+                    pilihan = Some(Some(false));
+                }
+                if ui.button("Batal").clicked() {
+                    pilihan = Some(None);
+                }
+            });
+        });
+        if ui_escape(ctx) {
+            pilihan = Some(None);
+        }
+        let Some(pilihan) = pilihan else {
+            return;
+        };
+        self.dialog_hapus = None;
+        self.dipilih = None;
+        if let Some(semua) = pilihan {
+            for m in pesan {
+                let a = if semua {
+                    AksiPesan::HapusUntukSemua(m)
+                } else {
+                    AksiPesan::HapusUntukSaya(m)
+                };
+                self.jalankan_aksi_pesan(ctx, a);
+            }
+        }
+    }
+
+    /// Dialog "Teruskan pesan ke": cari dan centang chat tujuan.
+    fn dialog_teruskan_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(mut dialog) = self.dialog_teruskan.take() else {
+            return;
+        };
+        let mut selesai: Option<bool> = None;
+        let daftar: Vec<(String, String)> = self
+            .state
+            .chats
+            .iter()
+            .map(|c| (c.id.clone(), self.state.title_of(&c.id, c.kind)))
+            .filter(|(_, judul)| {
+                dialog.cari.trim().is_empty()
+                    || judul
+                        .to_lowercase()
+                        .contains(&dialog.cari.trim().to_lowercase())
+            })
+            .collect();
+        egui::Modal::new(egui::Id::unique(("dialog", "teruskan"))).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(
+                RichText::new("Teruskan pesan ke")
+                    .font(theme::font_semibold(17.0))
+                    .color(pal.text),
+            );
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut dialog.cari)
+                    .hint_text("Cari nama atau nomor")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .max_height(360.0)
+                .show(ui, |ui| {
+                    for (id, judul) in &daftar {
+                        let mut centang = dialog.tujuan.contains(id);
+                        if ui
+                            .checkbox(
+                                &mut centang,
+                                theme::job_teks(judul, theme::font(14.5), pal.text, 360.0),
+                            )
+                            .changed()
+                        {
+                            if centang {
+                                dialog.tujuan.push(id.clone());
+                            } else {
+                                dialog.tujuan.retain(|t| t != id);
+                            }
+                        }
+                    }
+                    if daftar.is_empty() {
+                        ui.label(
+                            RichText::new("Tidak ada chat yang cocok.").color(pal.text_secondary),
+                        );
+                    }
+                });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Batal").clicked() {
+                    selesai = Some(false);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = format!("Kirim ({})", dialog.tujuan.len());
+                    if !dialog.tujuan.is_empty() && primary_button(ui, pal, &label).clicked() {
+                        selesai = Some(true);
+                    }
+                });
+            });
+        });
+        if ui_escape(ctx) {
+            selesai = Some(false);
+        }
+        match selesai {
+            None => self.dialog_teruskan = Some(dialog),
+            Some(kirim) => {
+                self.dipilih = None;
+                if kirim {
+                    for m in dialog.pesan.iter().filter(|m| !m.deleted) {
+                        self.command(Command::Teruskan {
+                            target: TargetPesan::dari(m),
+                            ke: dialog.tujuan.clone(),
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -433,6 +738,7 @@ impl ObrolanApp {
         let thumbs = std::mem::take(&mut self.thumbs);
         let minta_media = RefCell::new(Vec::new());
         let aksi_pesan = RefCell::new(None);
+        let dipilih = self.dipilih.clone();
         {
             let media_view = MediaView {
                 slots: &media,
@@ -444,6 +750,7 @@ impl ObrolanApp {
                 minta: &minta,
                 media: Some(&media_view),
                 aksi: Some(&aksi_pesan),
+                dipilih: dipilih.as_ref(),
             };
             if self.state.paired {
                 self.main_screen(ui, &pal, &view);
@@ -485,6 +792,8 @@ impl ObrolanApp {
             self.command(Command::Avatars(minta));
         }
         self.logout_dialog(ui.ctx(), &pal);
+        self.dialog_hapus_ui(ui.ctx(), &pal);
+        self.dialog_teruskan_ui(ui.ctx(), &pal);
     }
 
     // ---------------------------------------------------------------- penautan
@@ -763,7 +1072,13 @@ impl ObrolanApp {
                         .fill(pal.composer_bg)
                         .inner_margin(Margin::symmetric(12, 8)),
                 )
-                .show(ui, |ui| self.composer(ui, pal));
+                .show(ui, |ui| {
+                    if self.dipilih.is_some() {
+                        self.bilah_pilih(ui, pal);
+                    } else {
+                        self.composer(ui, pal);
+                    }
+                });
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.chat_bg))
@@ -962,7 +1277,16 @@ impl ObrolanApp {
                     let judul = self.state.title_of(&chat.id, chat.kind);
                     let terpilih = dibuka.as_deref() == Some(chat.id.as_str());
                     let waktu = format::chat_list_time(chat.last_timestamp, sekarang, offset);
-                    let resp = chat_row(ui, pal, view, chat, &judul, &waktu, terpilih);
+                    let resp = chat_row(
+                        ui,
+                        pal,
+                        view,
+                        chat,
+                        &self.state.names,
+                        &judul,
+                        &waktu,
+                        terpilih,
+                    );
                     if resp.clicked() {
                         dipilih = Some(chat.clone());
                     }
@@ -1207,7 +1531,9 @@ impl ObrolanApp {
                             }
                             let awal_rangkaian = hari_baru
                                 || sebelumnya.is_none_or(|p| {
-                                    p.from_me != msg.from_me || p.sender != msg.sender
+                                    p.from_me != msg.from_me
+                                        || names.nomor_jid(&p.sender).unwrap_or(&p.sender)
+                                            != names.nomor_jid(&msg.sender).unwrap_or(&msg.sender)
                                 });
                             ui.add_space(if awal_rangkaian { 12.0 } else { 2.0 });
                             chatview::message_row(
@@ -1255,8 +1581,20 @@ impl ObrolanApp {
             let redup = pal.text_secondary.gamma_multiply(0.5);
             icon_button(ui, pal, 40.0, |p, c| icons::attach(p, c, 24.0, redup))
                 .on_hover_text("Lampiran belum tersedia");
-            icon_button(ui, pal, 40.0, |p, c| icons::emoji(p, c, 24.0, redup))
-                .on_hover_text("Emoji belum tersedia");
+            let tombol_emoji = icon_button(ui, pal, 40.0, |p, c| {
+                icons::emoji(p, c, 24.0, pal.text_secondary)
+            })
+            .on_hover_text("Emoji");
+            egui::Popup::menu(&tombol_emoji)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    if let Some(e) =
+                        crate::emoji::pemilih(ui, pal, egui::Id::unique("pemilih-emoji-ketik"))
+                    {
+                        self.input.push_str(&e);
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                });
 
             let lebar_tombol = 44.0;
             egui::Frame::new()
@@ -1539,11 +1877,13 @@ fn date_pill(ui: &mut egui::Ui, pal: &Palette, teks: &str) {
 }
 
 /// Satu baris di daftar chat. Mengembalikan respons klik.
+#[allow(clippy::too_many_arguments)]
 fn chat_row(
     ui: &mut egui::Ui,
     pal: &Palette,
     view: &AvatarView,
     chat: &ChatSummary,
+    names: &crate::model::NameBook,
     judul: &str,
     waktu: &str,
     terpilih: bool,
@@ -1621,9 +1961,9 @@ fn chat_row(
     let pratinjau = if ada_pratinjau {
         // Di grup, pesan terakhir kita diberi awalan "Anda:" (di chat pribadi cukup centang).
         if chat.last_from_me && chat.kind == ChatKind::Group {
-            format!("Anda: {}", chat.preview)
+            format!("Anda: {}", chatview::teks_sebutan(&chat.preview, names))
         } else {
-            chat.preview.clone()
+            chatview::teks_sebutan(&chat.preview, names)
         }
     } else {
         "Belum ada pesan".to_owned()

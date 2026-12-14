@@ -14,6 +14,7 @@ pub mod backend;
 pub mod chatview;
 pub mod convert;
 pub mod diag;
+pub mod emoji;
 pub mod events;
 pub mod format;
 pub mod icons;

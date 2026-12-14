@@ -118,6 +118,8 @@ pub struct ChatMessage {
     pub media: Option<Box<InfoMedia>>,
     /// Reaksi emoji: (emoji, siapa). Siapa = JID atau [`SENDER_SAYA`].
     pub reaksi: Vec<(String, String)>,
+    /// Ditandai berbintang.
+    pub starred: bool,
 }
 
 /// Ringkasan reaksi untuk ditampilkan: emoji berbeda (paling banyak 3,
@@ -416,6 +418,20 @@ pub fn alias_sah(lid: &str, pn: &str) -> bool {
         && pn_user.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Nama yang sebenarnya nomor tersamar dari WhatsApp, mis. "+62·········82"
+/// (dipakai untuk anggota yang nomornya disembunyikan). Nama seperti ini
+/// tidak dipakai; nomor lengkapnya ditampilkan bila diketahui.
+pub fn nama_tersamar(name: &str) -> bool {
+    let samar = name
+        .chars()
+        .filter(|c| matches!(c, '·' | '•' | '∙' | '⋅' | '*'))
+        .count();
+    samar >= 3
+        && name
+            .chars()
+            .all(|c| c.is_ascii_digit() || " +-()·•∙⋅*".contains(c))
+}
+
 /// Aturan tunggal penimpaan nama, dipakai oleh [`NameBook`] di memori dan oleh
 /// penyimpanan SQLite supaya keduanya selalu sepakat. `name` harus sudah
 /// dipangkas (trim).
@@ -428,7 +444,7 @@ pub fn should_replace_name(
     name: &str,
     source: NameSource,
 ) -> bool {
-    if name.is_empty() {
+    if name.is_empty() || nama_tersamar(name) {
         return false;
     }
     match old {
@@ -841,6 +857,18 @@ mod tests {
         assert_eq!(emoji.len(), 3);
         assert_eq!(total, 5);
         assert_eq!(ringkas_reaksi(&[]), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn nama_nomor_tersamar_tidak_dipakai() {
+        assert!(nama_tersamar("+62·········82"));
+        assert!(nama_tersamar("+62 •••• 82"));
+        assert!(!nama_tersamar("Budi"));
+        assert!(!nama_tersamar("+62 812-3456-7890"));
+        assert!(!nama_tersamar("Ani · Bandung"));
+        let mut book = NameBook::new();
+        assert!(!book.offer("1@lid", "+62·········82", NameSource::Riwayat));
+        assert_eq!(book.get("1@lid"), None);
     }
 
     #[test]

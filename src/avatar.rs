@@ -157,6 +157,8 @@ pub struct AvatarView<'a> {
     pub media: Option<&'a crate::media::MediaView<'a>>,
     /// Aksi yang dipilih dari menu sebuah pesan pada frame ini.
     pub aksi: Option<&'a RefCell<Option<crate::chatview::AksiPesan>>>,
+    /// Mode pilih: ID pesan yang terpilih di chat terbuka.
+    pub dipilih: Option<&'a std::collections::HashSet<String>>,
 }
 
 impl AvatarView<'_> {
@@ -323,6 +325,7 @@ mod tests {
                 minta: &minta,
                 media: None,
                 aksi: None,
+                dipilih: None,
             };
             tampilan.gambar(
                 ui,
@@ -368,6 +371,7 @@ mod tests {
                 minta: &minta,
                 media: None,
                 aksi: None,
+                dipilih: None,
             };
             tampilan.gambar(
                 ui,
