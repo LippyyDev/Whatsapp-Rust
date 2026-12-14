@@ -84,6 +84,13 @@ pub struct AppState {
     pub saluran: Option<Vec<crate::model::Saluran>>,
     /// Kiriman terakhir per saluran.
     pub pesan_saluran: std::collections::HashMap<String, Vec<crate::model::PesanSaluran>>,
+    /// Profil sendiri (setelah dimuat dari server).
+    pub profil: Option<crate::pengaturan::ProfilSaya>,
+    /// Pengaturan privasi akun (setelah dimuat dari server).
+    pub privasi: Vec<(
+        crate::pengaturan::KategoriPrivasi,
+        crate::pengaturan::NilaiPrivasi,
+    )>,
 }
 
 impl Default for AppState {
@@ -107,6 +114,8 @@ impl AppState {
             bagian_berubah: false,
             saluran: None,
             pesan_saluran: std::collections::HashMap::new(),
+            profil: None,
+            privasi: Vec::new(),
         }
     }
 
@@ -298,6 +307,8 @@ impl AppState {
                 }
             }
             BackendEvent::PanggilanBerubah => self.bagian_berubah = true,
+            BackendEvent::Profil(p) => self.profil = Some(p),
+            BackendEvent::Privasi(p) => self.privasi = p,
             BackendEvent::DaftarSaluran(daftar) => self.saluran = Some(daftar),
             BackendEvent::InfoSaluran(info) => {
                 if let Some(s) = self

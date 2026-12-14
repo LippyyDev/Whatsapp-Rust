@@ -202,6 +202,8 @@ pub struct MediaView<'a> {
     pub thumbs: &'a RefCell<HashMap<KunciMedia, Option<egui::TextureHandle>>>,
     /// (chat, pesan, buka setelah siap).
     pub minta: &'a RefCell<Vec<(String, String, bool)>>,
+    /// Foto dan stiker diunduh otomatis saat terlihat (pengaturan).
+    pub otomatis: bool,
 }
 
 impl MediaView<'_> {

@@ -27,6 +27,7 @@ pub enum Tab {
     Status,
     Saluran,
     Komunitas,
+    Pengaturan,
 }
 
 /// Aksi dari tab-tab ini, dijalankan oleh aplikasi.

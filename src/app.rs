@@ -24,6 +24,7 @@ use crate::events::{BackendEvent, Command};
 use crate::format;
 use crate::icons;
 use crate::ikon_fluent as ikon;
+use crate::layar_pengaturan::{self, AksiPengaturan, BagianPengaturan};
 use crate::media::{HasilMedia, KunciMedia, MediaSlot, MediaView};
 use crate::model::{AksiChat, Balasan, ChatKind, ChatMessage, ChatSummary};
 use crate::qr::{QrModules, ZONA_TENANG};
@@ -92,6 +93,18 @@ pub struct ObrolanApp {
     saluran_diminta: bool,
     /// Status yang sedang tampil dan sejak kapan (untuk maju otomatis).
     status_mulai: Option<((Option<String>, usize), Instant)>,
+    /// Pengaturan lokal (tema, notifikasi, unduh otomatis).
+    lokal: crate::pengaturan::PengaturanLokal,
+    /// Tema yang terakhir diterapkan ke egui.
+    tema_diterapkan: Option<crate::pengaturan::Tema>,
+    bagian_pengaturan: BagianPengaturan,
+    pengaturan_diminta: bool,
+    edit_nama: String,
+    edit_info: String,
+    /// Profil yang terakhir dipakai mengisi isian nama/info.
+    profil_isian: Option<crate::pengaturan::ProfilSaya>,
+    ukuran_media: Option<u64>,
+    pilih_foto_profil: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     /// Hasil dialog pilih berkas yang sedang terbuka.
     pilih_berkas: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     /// Dialog kirim berkas.
@@ -156,6 +169,15 @@ impl ObrolanApp {
             status_mulai: None,
             pilih_berkas: None,
             dialog_kirim: None,
+            lokal: Default::default(),
+            tema_diterapkan: None,
+            bagian_pengaturan: BagianPengaturan::Profil,
+            pengaturan_diminta: false,
+            edit_nama: String::new(),
+            edit_info: String::new(),
+            profil_isian: None,
+            ukuran_media: None,
+            pilih_foto_profil: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -195,6 +217,12 @@ impl ObrolanApp {
         self.tab = tab;
     }
 
+    /// Membuka bagian pengaturan tertentu (dipakai pratinjau dan uji).
+    pub fn set_bagian_pengaturan(&mut self, b: BagianPengaturan) {
+        self.tab = Tab::Pengaturan;
+        self.bagian_pengaturan = b;
+    }
+
     /// Membuka penampil status seorang pengirim (dipakai pratinjau dan uji).
     pub fn buka_status(&mut self, pengirim: &str) {
         self.tab = Tab::Status;
@@ -213,6 +241,7 @@ impl ObrolanApp {
 
     /// Folder data aplikasi (tempat `obrolan.log`), untuk tombol "Buka folder log".
     pub fn set_data_dir(&mut self, dir: PathBuf) {
+        self.lokal = crate::pengaturan::PengaturanLokal::muat(&dir);
         self.data_dir = Some(dir);
     }
 
@@ -975,6 +1004,7 @@ impl ObrolanApp {
                 slots: &media,
                 thumbs: &thumbs,
                 minta: &minta_media,
+                otomatis: self.lokal.unduh_otomatis,
             };
             let view = AvatarView {
                 slots: &avatars,
@@ -1094,6 +1124,14 @@ impl ObrolanApp {
                 });
         }
         self.dialog_kirim_ui(ui.ctx(), &pal);
+        if let Some(rx) = &self.pilih_foto_profil
+            && let Ok(hasil) = rx.try_recv()
+        {
+            self.pilih_foto_profil = None;
+            if let Some(path) = hasil {
+                self.command(Command::SetFotoProfil(path));
+            }
+        }
         if let Some(p) = self.state.panggilan_masuk.clone()
             && let Some(a) = bagian::panggilan_masuk(ui.ctx(), &pal, &self.state.names, &p)
         {
@@ -1356,7 +1394,7 @@ impl ObrolanApp {
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(pal.rail))
-            .show(ui, |ui| self.rail(ui, pal));
+            .show(ui, |ui| self.rail(ui, pal, view));
         egui::Panel::left("daftar_chat")
             .resizable(true)
             .default_size(400.0)
@@ -1426,6 +1464,23 @@ impl ObrolanApp {
                 self.state.can_send(),
                 self.saluran_dibuka.as_deref(),
             ),
+            Tab::Pengaturan => {
+                if !self.pengaturan_diminta && self.state.can_send() {
+                    self.pengaturan_diminta = true;
+                    self.command(Command::MuatPengaturan);
+                }
+                let a = layar_pengaturan::daftar(
+                    ui,
+                    pal,
+                    view,
+                    self.state.profil.as_ref(),
+                    self.bagian_pengaturan,
+                );
+                if let Some(a) = a {
+                    self.jalankan_aksi_pengaturan(a);
+                }
+                None
+            }
             Tab::Komunitas => {
                 let chats = &self.state.chats;
                 let names = &self.state.names;
@@ -1546,7 +1601,90 @@ impl ObrolanApp {
                 "Komunitas",
                 "Pilih grup komunitas di kiri untuk membuka chatnya.",
             ),
+            Tab::Pengaturan => {
+                // Isian nama/info diisi dari profil sekali setiap profil berubah.
+                if let Some(p) = &self.state.profil
+                    && self.profil_isian.as_ref() != Some(p)
+                {
+                    self.edit_nama = p.nama.clone();
+                    self.edit_info = p.info.clone().unwrap_or_default();
+                    self.profil_isian = Some(p.clone());
+                }
+                if self.bagian_pengaturan == BagianPengaturan::Penyimpanan
+                    && self.ukuran_media.is_none()
+                {
+                    self.ukuran_media = Some(
+                        self.data_dir
+                            .as_ref()
+                            .map(|d| ukuran_folder(&d.join("media")))
+                            .unwrap_or(0),
+                    );
+                }
+                let profil = self.state.profil.clone();
+                let privasi = self.state.privasi.clone();
+                let data = layar_pengaturan::DataPanel {
+                    profil: profil.as_ref(),
+                    privasi: &privasi,
+                    lokal: &mut self.lokal,
+                    edit_nama: &mut self.edit_nama,
+                    edit_info: &mut self.edit_info,
+                    folder_data: self.data_dir.as_deref(),
+                    ukuran_media: self.ukuran_media.unwrap_or(0),
+                    online: self.state.can_send(),
+                };
+                if let Some(a) =
+                    layar_pengaturan::panel(ui, pal, view, self.bagian_pengaturan, data)
+                {
+                    self.jalankan_aksi_pengaturan(a);
+                }
+            }
             Tab::Chat => {}
+        }
+    }
+
+    fn jalankan_aksi_pengaturan(&mut self, aksi: AksiPengaturan) {
+        match aksi {
+            AksiPengaturan::Pilih(b) => {
+                self.bagian_pengaturan = b;
+                if b == BagianPengaturan::Penyimpanan {
+                    self.ukuran_media = None;
+                }
+            }
+            AksiPengaturan::SimpanNama(n) => self.command(Command::SetNama(n)),
+            AksiPengaturan::SimpanInfo(i) => self.command(Command::SetInfo(i)),
+            AksiPengaturan::HapusFoto => self.command(Command::HapusFotoProfil),
+            AksiPengaturan::GantiFoto => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.pilih_foto_profil = Some(rx);
+                std::thread::spawn(move || {
+                    let hasil = rfd::FileDialog::new()
+                        .set_title("Pilih foto profil")
+                        .add_filter("Foto", &["jpg", "jpeg", "png", "webp"])
+                        .pick_file();
+                    let _ = tx.send(hasil);
+                });
+            }
+            AksiPengaturan::Privasi(k, v) => self.command(Command::SetPrivasi(k, v)),
+            AksiPengaturan::LokalBerubah => {
+                if let Some(dir) = &self.data_dir
+                    && let Err(e) = self.lokal.simpan(dir)
+                {
+                    log::warn!("pengaturan tidak tersimpan: {e}");
+                }
+            }
+            AksiPengaturan::BukaFolderData => {
+                if let Some(dir) = &self.data_dir {
+                    buka_folder(dir);
+                }
+            }
+            AksiPengaturan::HapusMedia => {
+                if let Some(dir) = &self.data_dir {
+                    let _ = std::fs::remove_dir_all(dir.join("media"));
+                }
+                self.media.clear();
+                self.ukuran_media = None;
+            }
+            AksiPengaturan::Keluar => self.confirm_logout = true,
         }
     }
 
@@ -1567,7 +1705,7 @@ impl ObrolanApp {
                     .unwrap_or_default();
             }
             Tab::Komunitas => self.komunitas = store.load_komunitas().unwrap_or_default(),
-            Tab::Saluran | Tab::Chat => {}
+            Tab::Saluran | Tab::Chat | Tab::Pengaturan => {}
         }
     }
 
@@ -1598,7 +1736,7 @@ impl ObrolanApp {
     }
 
     /// Rel navigasi sempit di kiri: chat (aktif) dan keluar.
-    fn rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    fn rail(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
         let area = ui.max_rect();
         ui.allocate_rect(area, Sense::hover());
         let belum_dibaca = self.state.unread_chat_count();
@@ -1709,18 +1847,51 @@ impl ObrolanApp {
             egui::Stroke::new(1.0, pal.divider),
         );
 
-        // Tombol keluar di bawah.
+        // Pengaturan dan foto profil sendiri di bawah, seperti WhatsApp.
+        let gir = egui::Rect::from_center_size(pos2(x, area.bottom() - 90.0), vec2(44.0, 44.0));
+        let resp = ui
+            .interact(gir, egui::Id::unique(("rel", "pengaturan")), Sense::click())
+            .on_hover_text("Pengaturan")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let aktif =
+            self.tab == Tab::Pengaturan && self.bagian_pengaturan != BagianPengaturan::Profil;
+        if aktif {
+            ui.painter().rect_filled(gir, 22.0, pal.row_selected);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(gir, 22.0, pal.row_hover);
+        }
+        icons::pengaturan(
+            ui.painter(),
+            gir.center(),
+            24.0,
+            if aktif { pal.text } else { pal.text_secondary },
+        );
+        if resp.clicked() {
+            self.tab = Tab::Pengaturan;
+            if self.bagian_pengaturan == BagianPengaturan::Profil {
+                self.bagian_pengaturan = BagianPengaturan::Privasi;
+            }
+        }
         let bawah = egui::Rect::from_center_size(pos2(x, area.bottom() - 38.0), vec2(44.0, 44.0));
         let resp = ui
-            .interact(bawah, egui::Id::unique(("rel", "keluar")), Sense::click())
-            .on_hover_text("Keluar (logout)")
+            .interact(bawah, egui::Id::unique(("rel", "profil")), Sense::click())
+            .on_hover_text("Profil")
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.hovered() {
-            ui.painter().rect_filled(bawah, 22.0, pal.row_selected);
+        match self.state.profil.as_ref().map(|p| p.jid.clone()) {
+            Some(jid) if !jid.is_empty() => view_avatar(ui, view, bawah.center(), &jid, pal),
+            _ => {
+                ui.painter().text(
+                    bawah.center(),
+                    Align2::CENTER_CENTER,
+                    ikon::PROFIL,
+                    egui::FontId::new(28.0, theme::ikon_family()),
+                    pal.text_secondary,
+                );
+            }
         }
-        icons::logout(ui.painter(), bawah.center(), 24.0, pal.text_secondary);
         if resp.clicked() {
-            self.confirm_logout = true;
+            self.tab = Tab::Pengaturan;
+            self.bagian_pengaturan = BagianPengaturan::Profil;
         }
     }
 
@@ -2414,6 +2585,16 @@ impl ObrolanApp {
 
 impl eframe::App for ObrolanApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Tema dari pengaturan (Ikuti Windows / Terang / Gelap).
+        if self.tema_diterapkan != Some(self.lokal.tema) {
+            use crate::pengaturan::Tema;
+            ui.ctx().set_theme(match self.lokal.tema {
+                Tema::Sistem => egui::ThemePreference::System,
+                Tema::Terang => egui::ThemePreference::Light,
+                Tema::Gelap => egui::ThemePreference::Dark,
+            });
+            self.tema_diterapkan = Some(self.lokal.tema);
+        }
         // Samakan warna bilah judul Windows dengan tema (sekali, dan tiap tema berganti).
         let gelap = ui.visuals().dark_mode;
         if self.tema_bilah_judul != Some(gelap)
@@ -2843,6 +3024,24 @@ fn menu_chat(ui: &mut egui::Ui, chat: &ChatSummary, sekarang: i64) -> Option<Aks
         aksi = Some(AksiChat::TandaiDibaca(false));
     }
     aksi
+}
+
+/// Avatar bulat kecil di rel (foto profil sendiri).
+fn view_avatar(ui: &egui::Ui, view: &AvatarView, c: Pos2, jid: &str, pal: &Palette) {
+    view.gambar(ui, c, 16.0, jid, false, pal);
+}
+
+/// Ukuran total berkas di sebuah folder (tidak rekursif).
+fn ukuran_folder(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .filter_map(|e| e.metadata().ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 /// ID kotak ketik pesan (untuk fokus dari menu balas/edit).

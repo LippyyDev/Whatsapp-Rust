@@ -530,6 +530,29 @@ fn main() -> eframe::Result {
                         "chat" => app.open_chat_by_id(BUDI),
                         "grup" => app.open_chat_by_id(GRUP),
                         "panggilan" => app.set_tab(obrolan::bagian::Tab::Panggilan),
+                        "pengaturan" | "privasi" => {
+                            use obrolan::pengaturan::{
+                                KategoriPrivasi as K, NilaiPrivasi as N, ProfilSaya,
+                            };
+                            app.apply_event(BackendEvent::Profil(ProfilSaya {
+                                jid: BUDI.into(),
+                                nama: "Alif".into(),
+                                info: Some("Sibuk ngoding 💻".into()),
+                            }));
+                            app.apply_event(BackendEvent::Privasi(vec![
+                                (K::TerakhirDilihat, N::Kontak),
+                                (K::Online, N::SamaDenganTerakhirDilihat),
+                                (K::FotoProfil, N::Semua),
+                                (K::Info, N::Kontak),
+                                (K::TandaBaca, N::Semua),
+                            ]));
+                            app.set_tab(obrolan::bagian::Tab::Pengaturan);
+                            if other == "privasi" {
+                                app.set_bagian_pengaturan(
+                                    obrolan::layar_pengaturan::BagianPengaturan::Privasi,
+                                );
+                            }
+                        }
                         "komunitas" => app.set_tab(obrolan::bagian::Tab::Komunitas),
                         "status" => app.buka_status(RINA),
                         "saluran" => {

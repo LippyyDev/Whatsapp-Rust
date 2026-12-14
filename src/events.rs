@@ -12,6 +12,17 @@ pub enum Command {
         /// Pesan yang dibalas (dikutip), bila ada.
         balasan: Option<crate::model::Balasan>,
     },
+    /// Muat profil sendiri dan pengaturan privasi dari server.
+    MuatPengaturan,
+    SetNama(String),
+    SetInfo(String),
+    /// Ganti foto profil dari berkas gambar (dipotong persegi).
+    SetFotoProfil(std::path::PathBuf),
+    HapusFotoProfil,
+    SetPrivasi(
+        crate::pengaturan::KategoriPrivasi,
+        crate::pengaturan::NilaiPrivasi,
+    ),
     /// Kirim berkas (foto, video, audio, dokumen) dari disk.
     KirimBerkas {
         chat_id: ChatId,
@@ -20,9 +31,15 @@ pub enum Command {
         balasan: Option<crate::model::Balasan>,
     },
     /// Beri (atau cabut, bila `emoji` kosong) reaksi pada sebuah pesan.
-    Reaksi { target: TargetPesan, emoji: String },
+    Reaksi {
+        target: TargetPesan,
+        emoji: String,
+    },
     /// Beri atau cabut bintang sebuah pesan (ikut ke ponsel).
-    Bintangi { target: TargetPesan, ya: bool },
+    Bintangi {
+        target: TargetPesan,
+        ya: bool,
+    },
     /// Teruskan pesan ke chat-chat lain.
     Teruskan {
         target: TargetPesan,
@@ -31,9 +48,14 @@ pub enum Command {
     /// Minta ponsel mengirim ulang 50 pesan sebelum pesan tertua yang
     /// tersimpan (`terbaru: false`), atau sebelum pesan terbaru (`true`,
     /// untuk melengkapi pesan lama yang tersimpan tanpa lampiran/kutipan).
-    AmbilRiwayat { chat_id: ChatId, terbaru: bool },
+    AmbilRiwayat {
+        chat_id: ChatId,
+        terbaru: bool,
+    },
     /// Tolak panggilan masuk yang sedang berdering.
-    TolakPanggilan { call_id: String },
+    TolakPanggilan {
+        call_id: String,
+    },
     /// Unduh lampiran dari pesan lampiran yang dibawa UI (kiriman saluran).
     UnduhMediaProto {
         chat_id: String,
@@ -45,9 +67,14 @@ pub enum Command {
     /// Muat daftar saluran yang diikuti.
     MuatSaluran,
     /// Muat kiriman terbaru sebuah saluran.
-    BukaSaluran { jid: String },
+    BukaSaluran {
+        jid: String,
+    },
     /// Ubah isi pesan teks milik sendiri.
-    EditPesan { target: TargetPesan, text: String },
+    EditPesan {
+        target: TargetPesan,
+        text: String,
+    },
     /// Hapus pesan: untuk semua orang (pesan sendiri) atau untuk saya.
     HapusPesan {
         target: TargetPesan,
@@ -106,6 +133,15 @@ impl TargetPesan {
 /// Kabar dari backend ke UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
+    /// Profil sendiri.
+    Profil(crate::pengaturan::ProfilSaya),
+    /// Pengaturan privasi akun.
+    Privasi(
+        Vec<(
+            crate::pengaturan::KategoriPrivasi,
+            crate::pengaturan::NilaiPrivasi,
+        )>,
+    ),
     /// Panggilan masuk sedang berdering (belum bisa dijawab di Obrolan).
     PanggilanMasuk {
         call_id: String,

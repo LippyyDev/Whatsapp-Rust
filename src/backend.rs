@@ -775,6 +775,12 @@ async fn after_fatal(
             },
             Command::SendText { .. }
             | Command::KirimBerkas { .. }
+            | Command::MuatPengaturan
+            | Command::SetNama(_)
+            | Command::SetInfo(_)
+            | Command::SetFotoProfil(_)
+            | Command::HapusFotoProfil
+            | Command::SetPrivasi(..)
             | Command::Reaksi { .. }
             | Command::Bintangi { .. }
             | Command::AmbilRiwayat { .. }
@@ -1528,6 +1534,24 @@ async fn run_session(
                 Some(Command::SendText { chat_id, text, balasan }) => {
                     queue_send(&client, &shared, &mut sends, chat_id, text, balasan).await;
                 }
+                Some(Command::MuatPengaturan) => {
+                    sends.spawn(muat_pengaturan(client.clone(), shared.clone()));
+                }
+                Some(Command::SetNama(nama)) => {
+                    sends.spawn(ubah_profil(client.clone(), shared.clone(), UbahProfil::Nama(nama)));
+                }
+                Some(Command::SetInfo(info)) => {
+                    sends.spawn(ubah_profil(client.clone(), shared.clone(), UbahProfil::Info(info)));
+                }
+                Some(Command::SetFotoProfil(path)) => {
+                    sends.spawn(ubah_profil(client.clone(), shared.clone(), UbahProfil::Foto(Some(path))));
+                }
+                Some(Command::HapusFotoProfil) => {
+                    sends.spawn(ubah_profil(client.clone(), shared.clone(), UbahProfil::Foto(None)));
+                }
+                Some(Command::SetPrivasi(k, v)) => {
+                    sends.spawn(ubah_privasi(client.clone(), shared.clone(), k, v));
+                }
                 Some(Command::KirimBerkas { chat_id, path, keterangan, balasan }) => {
                     sends.spawn(kirim_berkas(
                         client.clone(),
@@ -1671,6 +1695,186 @@ async fn stop_session(handle: BotHandle, client: Arc<Client>) {
 
 /// Menyimpan pesan keluar (status "mengirim") lalu mengirimnya di tugas
 /// terpisah, supaya loop perintah tetap tanggap dan urutan tampilan terjaga.
+fn ke_privasi_pustaka(
+    k: crate::pengaturan::KategoriPrivasi,
+) -> whatsapp_rust::wacore::iq::privacy::PrivacyCategory {
+    use crate::pengaturan::KategoriPrivasi as K;
+    use whatsapp_rust::wacore::iq::privacy::PrivacyCategory as P;
+    match k {
+        K::TerakhirDilihat => P::Last,
+        K::Online => P::Online,
+        K::FotoProfil => P::Profile,
+        K::Info => P::Status,
+        K::TambahGrup => P::GroupAdd,
+        K::TandaBaca => P::ReadReceipts,
+        K::Panggilan => P::CallAdd,
+    }
+}
+
+fn nilai_ke_pustaka(
+    v: crate::pengaturan::NilaiPrivasi,
+) -> whatsapp_rust::wacore::iq::privacy::PrivacyValue {
+    use crate::pengaturan::NilaiPrivasi as N;
+    use whatsapp_rust::wacore::iq::privacy::PrivacyValue as P;
+    match v {
+        N::Semua => P::All,
+        N::Kontak => P::Contacts,
+        N::KontakKecuali => P::ContactBlacklist,
+        N::TidakAda => P::None,
+        N::SamaDenganTerakhirDilihat => P::MatchLastSeen,
+        N::Dikenal => P::Known,
+    }
+}
+
+fn nilai_dari_pustaka(
+    v: &whatsapp_rust::wacore::iq::privacy::PrivacyValue,
+) -> Option<crate::pengaturan::NilaiPrivasi> {
+    use crate::pengaturan::NilaiPrivasi as N;
+    use whatsapp_rust::wacore::iq::privacy::PrivacyValue as P;
+    Some(match v {
+        P::All => N::Semua,
+        P::Contacts => N::Kontak,
+        P::ContactBlacklist => N::KontakKecuali,
+        P::None => N::TidakAda,
+        P::MatchLastSeen => N::SamaDenganTerakhirDilihat,
+        P::Known => N::Dikenal,
+        _ => return None,
+    })
+}
+
+async fn muat_pengaturan(client: Arc<Client>, shared: Arc<Shared>) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let jid = shared.own_ids().into_iter().next().unwrap_or_default();
+    let nama = client.push_name();
+    let info = match jid.parse::<Jid>() {
+        Ok(j) => client
+            .contacts()
+            .get_user_info(std::slice::from_ref(&j))
+            .await
+            .ok()
+            .and_then(|m| m.into_values().next())
+            .and_then(|u| u.status),
+        Err(_) => None,
+    };
+    shared
+        .emit
+        .emit(BackendEvent::Profil(crate::pengaturan::ProfilSaya {
+            jid,
+            nama,
+            info,
+        }));
+    match client.fetch_privacy_settings().await {
+        Ok(r) => {
+            let daftar = crate::pengaturan::KategoriPrivasi::SEMUA
+                .into_iter()
+                .filter_map(|k| {
+                    let target = ke_privasi_pustaka(k);
+                    let s = r.settings.iter().find(|s| s.category == target)?;
+                    Some((k, nilai_dari_pustaka(&s.value)?))
+                })
+                .collect();
+            shared.emit.emit(BackendEvent::Privasi(daftar));
+        }
+        Err(e) => log::warn!("pengaturan privasi belum bisa dimuat: {e}"),
+    }
+}
+
+enum UbahProfil {
+    Nama(String),
+    Info(String),
+    Foto(Option<std::path::PathBuf>),
+}
+
+/// Foto profil: dipotong persegi di tengah, 640 px, JPEG.
+fn siapkan_foto_profil(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let gambar = image::load_from_memory(&data).map_err(|e| format!("foto tidak terbaca: {e}"))?;
+    let sisi = gambar.width().min(gambar.height());
+    let x = (gambar.width() - sisi) / 2;
+    let y = (gambar.height() - sisi) / 2;
+    let persegi = gambar
+        .crop_imm(x, y, sisi, sisi)
+        .resize_exact(640, 640, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+        .encode_image(&persegi)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+async fn ubah_profil(client: Arc<Client>, shared: Arc<Shared>, ubah: UbahProfil) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let profil = client.profile();
+    let hasil: Result<String, String> = match ubah {
+        UbahProfil::Nama(nama) => profil
+            .set_push_name(nama.trim())
+            .await
+            .map(|_| "Nama diperbarui.".to_owned())
+            .map_err(|e| e.to_string()),
+        UbahProfil::Info(info) => profil
+            .set_status_text(info.trim())
+            .await
+            .map(|_| "Info diperbarui.".to_owned())
+            .map_err(|e| e.to_string()),
+        UbahProfil::Foto(Some(path)) => {
+            match tokio::task::spawn_blocking(move || siapkan_foto_profil(&path)).await {
+                Ok(Ok(bytes)) => match profil.set_profile_picture(bytes.clone()).await {
+                    Ok(_) => {
+                        let jid = shared.own_ids().into_iter().next().unwrap_or_default();
+                        shared.emit.emit(BackendEvent::Avatar { jid, bytes });
+                        Ok("Foto profil diperbarui.".to_owned())
+                    }
+                    Err(e) => Err(e.to_string()),
+                },
+                Ok(Err(e)) => Err(e),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        UbahProfil::Foto(None) => match profil.remove_profile_picture().await {
+            Ok(_) => {
+                let jid = shared.own_ids().into_iter().next().unwrap_or_default();
+                shared.emit.emit(BackendEvent::AvatarKosong { jid });
+                Ok("Foto profil dihapus.".to_owned())
+            }
+            Err(e) => Err(e.to_string()),
+        },
+    };
+    match hasil {
+        Ok(pesan) => {
+            shared.emit.emit(BackendEvent::Notice(pesan));
+            muat_pengaturan(client, shared).await;
+        }
+        Err(e) => shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Profil gagal diubah: {e}"))),
+    }
+}
+
+async fn ubah_privasi(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    k: crate::pengaturan::KategoriPrivasi,
+    v: crate::pengaturan::NilaiPrivasi,
+) {
+    if !harus_online(&shared) {
+        return;
+    }
+    match client
+        .set_privacy_setting(ke_privasi_pustaka(k), nilai_ke_pustaka(v))
+        .await
+    {
+        Ok(_) => muat_pengaturan(client, shared).await,
+        Err(e) => shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Privasi gagal diubah: {e}"))),
+    }
+}
+
 /// Berkas yang sudah dibaca dan disiapkan untuk dikirim.
 struct BerkasSiap {
     data: Vec<u8>,
