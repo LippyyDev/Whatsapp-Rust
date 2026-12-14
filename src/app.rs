@@ -22,6 +22,7 @@ use crate::events::TargetPesan;
 use crate::events::{BackendEvent, Command};
 use crate::format;
 use crate::icons;
+use crate::ikon_fluent as ikon;
 use crate::media::{HasilMedia, KunciMedia, MediaSlot, MediaView};
 use crate::model::{AksiChat, Balasan, ChatKind, ChatMessage, ChatSummary};
 use crate::qr::{QrModules, ZONA_TENANG};
@@ -881,7 +882,14 @@ impl ObrolanApp {
                         })
                         .on_hover_text("Menu");
                         egui::Popup::menu(&resp).show(|ui| {
-                            if ui.button("Keluar (logout)").clicked() {
+                            if ui
+                                .button(theme::label_ikon(
+                                    ikon::KELUAR,
+                                    "Keluar (logout)",
+                                    ui.visuals().text_color(),
+                                ))
+                                .clicked()
+                            {
                                 mau_keluar = true;
                             }
                         });
@@ -1344,15 +1352,7 @@ impl ObrolanApp {
                         );
                     });
                     if icon_button(ui, pal, 30.0, |p, c| {
-                        let s = 6.0;
-                        p.line_segment(
-                            [c + vec2(-s, -s), c + vec2(s, s)],
-                            (1.6, pal.text_secondary),
-                        );
-                        p.line_segment(
-                            [c + vec2(-s, s), c + vec2(s, -s)],
-                            (1.6, pal.text_secondary),
-                        );
+                        icons::tutup(p, c, 20.0, pal.text_secondary)
                     })
                     .on_hover_text("Batal (Esc)")
                     .clicked()
@@ -1722,48 +1722,69 @@ fn baris_arsip(ui: &mut egui::Ui, pal: &Palette, belum_dibaca: usize) -> egui::R
 /// Menu klik-kanan sebuah chat. Mengembalikan aksi yang dipilih.
 fn menu_chat(ui: &mut egui::Ui, chat: &ChatSummary, sekarang: i64) -> Option<AksiChat> {
     let p = chat.pengaturan;
+    let warna = ui.visuals().text_color();
     let mut aksi = None;
     if ui
-        .button(if p.diarsipkan {
-            "Batalkan pengarsipan"
-        } else {
-            "Arsipkan chat"
-        })
+        .button(theme::label_ikon(
+            ikon::ARSIP,
+            if p.diarsipkan {
+                "Batalkan pengarsipan"
+            } else {
+                "Arsipkan chat"
+            },
+            warna,
+        ))
         .clicked()
     {
         aksi = Some(AksiChat::Arsipkan(!p.diarsipkan));
     }
     if ui
-        .button(if p.disematkan > 0 {
-            "Lepas sematan"
-        } else {
-            "Sematkan chat"
-        })
+        .button(theme::label_ikon(
+            ikon::SEMATKAN,
+            if p.disematkan > 0 {
+                "Lepas sematan"
+            } else {
+                "Sematkan chat"
+            },
+            warna,
+        ))
         .clicked()
     {
         aksi = Some(AksiChat::Sematkan(p.disematkan == 0));
     }
     if p.bisu(sekarang) {
-        if ui.button("Bunyikan notifikasi").clicked() {
+        if ui
+            .button(theme::label_ikon(ikon::BISU, "Bunyikan notifikasi", warna))
+            .clicked()
+        {
             aksi = Some(AksiChat::Bisukan(None));
         }
     } else {
-        ui.menu_button("Bisukan notifikasi", |ui| {
-            for (label, detik) in [("8 jam", 8 * 3600), ("1 minggu", 7 * 86_400)] {
-                if ui.button(label).clicked() {
-                    aksi = Some(AksiChat::Bisukan(Some(sekarang + detik)));
+        ui.menu_button(
+            theme::label_ikon(ikon::BISU, "Bisukan notifikasi", warna),
+            |ui| {
+                for (label, detik) in [("8 jam", 8 * 3600), ("1 minggu", 7 * 86_400)] {
+                    if ui.button(label).clicked() {
+                        aksi = Some(AksiChat::Bisukan(Some(sekarang + detik)));
+                    }
                 }
-            }
-            if ui.button("Selalu").clicked() {
-                aksi = Some(AksiChat::Bisukan(Some(-1)));
-            }
-        });
+                if ui.button("Selalu").clicked() {
+                    aksi = Some(AksiChat::Bisukan(Some(-1)));
+                }
+            },
+        );
     }
     if crate::state::belum_dibaca(chat) {
-        if ui.button("Tandai sudah dibaca").clicked() {
+        if ui
+            .button(theme::label_ikon(ikon::CHAT, "Tandai sudah dibaca", warna))
+            .clicked()
+        {
             aksi = Some(AksiChat::TandaiDibaca(true));
         }
-    } else if ui.button("Tandai belum dibaca").clicked() {
+    } else if ui
+        .button(theme::label_ikon(ikon::CHAT, "Tandai belum dibaca", warna))
+        .clicked()
+    {
         aksi = Some(AksiChat::TandaiDibaca(false));
     }
     aksi

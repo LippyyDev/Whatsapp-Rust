@@ -1,0 +1,77 @@
+//! Dibuat oleh assets/ikon/buat_subset.py; jangan diubah manual.
+//! Titik kode glyph Fluent UI System Icons (Microsoft, lisensi MIT).
+
+pub const CHAT: char = '\u{F287}';
+pub const TELEPON: char = '\u{E271}';
+pub const VIDEO: char = '\u{F84D}';
+pub const CARI: char = '\u{F690}';
+pub const MENU: char = '\u{F557}';
+pub const STATUS: char = '\u{F05C4}';
+pub const SALURAN: char = '\u{E7F0}';
+pub const KOMUNITAS: char = '\u{F5B1}';
+pub const ARSIP: char = '\u{F13A}';
+pub const KELUAR: char = '\u{F6DA}';
+pub const TAMBAH: char = '\u{F10A}';
+pub const EMOJI: char = '\u{F3E1}';
+pub const MIKROFON: char = '\u{E7FA}';
+pub const SEMATKAN: char = '\u{F602}';
+pub const BISU: char = '\u{EB4B}';
+pub const KEMBALI: char = '\u{F15C}';
+pub const TUTUP: char = '\u{F36A}';
+pub const TERUSKAN: char = '\u{F158}';
+pub const DILARANG: char = '\u{F62E}';
+pub const UNDUH: char = '\u{F151}';
+pub const DOKUMEN: char = '\u{F379}';
+pub const GALAT: char = '\u{F3F2}';
+pub const JAM: char = '\u{F2DE}';
+pub const PENGATURAN: char = '\u{F6AA}';
+pub const LAMPIRAN: char = '\u{F1AA}';
+pub const SALIN: char = '\u{F32C}';
+pub const BALAS: char = '\u{F178}';
+pub const EDIT: char = '\u{F3DE}';
+pub const HAPUS: char = '\u{F34D}';
+
+// Gaya terisi (font fluent-filled.ttf).
+pub const CHAT_ISI: char = '\u{F287}';
+pub const KIRIM: char = '\u{F6A3}';
+pub const LOKASI: char = '\u{F503}';
+pub const PUTAR: char = '\u{F610}';
+pub const SEMATKAN_ISI: char = '\u{F60C}';
+
+/// Semua ikon: (nama, karakter, gaya terisi?). Dipakai uji.
+pub const SEMUA: &[(&str, char, bool)] = &[
+    ("CHAT", CHAT, false),
+    ("TELEPON", TELEPON, false),
+    ("VIDEO", VIDEO, false),
+    ("CARI", CARI, false),
+    ("MENU", MENU, false),
+    ("STATUS", STATUS, false),
+    ("SALURAN", SALURAN, false),
+    ("KOMUNITAS", KOMUNITAS, false),
+    ("ARSIP", ARSIP, false),
+    ("KELUAR", KELUAR, false),
+    ("TAMBAH", TAMBAH, false),
+    ("EMOJI", EMOJI, false),
+    ("MIKROFON", MIKROFON, false),
+    ("SEMATKAN", SEMATKAN, false),
+    ("BISU", BISU, false),
+    ("KEMBALI", KEMBALI, false),
+    ("TUTUP", TUTUP, false),
+    ("TERUSKAN", TERUSKAN, false),
+    ("DILARANG", DILARANG, false),
+    ("UNDUH", UNDUH, false),
+    ("DOKUMEN", DOKUMEN, false),
+    ("GALAT", GALAT, false),
+    ("JAM", JAM, false),
+    ("PENGATURAN", PENGATURAN, false),
+    ("LAMPIRAN", LAMPIRAN, false),
+    ("SALIN", SALIN, false),
+    ("BALAS", BALAS, false),
+    ("EDIT", EDIT, false),
+    ("HAPUS", HAPUS, false),
+    ("CHAT_ISI", CHAT_ISI, true),
+    ("KIRIM", KIRIM, true),
+    ("LOKASI", LOKASI, true),
+    ("PUTAR", PUTAR, true),
+    ("SEMATKAN_ISI", SEMATKAN_ISI, true),
+];

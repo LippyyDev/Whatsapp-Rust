@@ -1,120 +1,71 @@
-//! Ikon vektor sederhana, digambar langsung dengan painter sehingga tidak
-//! bergantung pada glyph font. Semua ikon dirancang di kotak 24x24 dan
-//! diskalakan ke ukuran `s`, berpusat di `c`.
-
-use std::f32::consts::PI;
+//! Ikon aplikasi. Sebagian besar memakai Fluent UI System Icons (Microsoft,
+//! lisensi MIT; font subset di `assets/ikon/`), gaya ikon yang juga dipakai
+//! WhatsApp Desktop di Windows. Centang status pesan dan siluet avatar bawaan
+//! digambar sendiri. Semua ikon digambar di kotak berukuran `s` berpusat di `c`.
 
 use eframe::egui::epaint::PathShape;
-use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, pos2};
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, pos2};
 
-fn arc(center: Pos2, r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
-    const N: usize = 16;
-    (0..=N)
-        .map(|i| {
-            let t = a0 + (a1 - a0) * i as f32 / N as f32;
-            pos2(center.x + r * t.cos(), center.y + r * t.sin())
-        })
-        .collect()
+use crate::ikon_fluent as ikon;
+
+/// Ikon dari font Fluent UI System Icons (Microsoft, MIT), digambar di
+/// tengah kotak berukuran `s` yang berpusat di `c`.
+fn glyph(p: &Painter, c: Pos2, s: f32, col: Color32, kode: char, isi: bool) {
+    let family = if isi {
+        crate::theme::ikon_isi_family()
+    } else {
+        crate::theme::ikon_family()
+    };
+    p.text(c, Align2::CENTER_CENTER, kode, FontId::new(s, family), col);
+}
+
+/// Tutup (silang).
+pub fn tutup(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    glyph(p, c, s, col, ikon::TUTUP, false);
+}
+
+/// Pengaturan (roda gigi).
+pub fn pengaturan(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    glyph(p, c, s, col, ikon::PENGATURAN, false);
 }
 
 fn line(p: &Painter, pts: Vec<Pos2>, w: f32, c: Color32) {
     p.add(PathShape::line(pts, Stroke::new(w, c)));
 }
 
-fn fill(p: &Painter, pts: Vec<Pos2>, c: Color32) {
-    p.add(PathShape::convex_polygon(pts, c, Stroke::NONE));
+/// Chat (aktif: terisi).
+pub fn chat(p: &Painter, c: Pos2, s: f32, col: Color32, _cutout: Color32) {
+    glyph(p, c, s, col, ikon::CHAT_ISI, true);
 }
 
-/// Gelembung chat dengan dua garis di dalamnya.
-pub fn chat(p: &Painter, c: Pos2, s: f32, col: Color32, cutout: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    p.rect_filled(
-        Rect::from_two_pos(q(-10.0, -10.0), q(10.0, 5.0)),
-        5.0 * u,
-        col,
-    );
-    fill(p, vec![q(-6.0, 4.0), q(-6.0, 10.0), q(0.0, 4.0)], col);
-    line(p, vec![q(-5.0, -5.0), q(5.0, -5.0)], 1.7 * u, cutout);
-    line(p, vec![q(-5.0, -1.0), q(2.0, -1.0)], 1.7 * u, cutout);
-}
-
+/// Cari.
 pub fn search(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    p.circle_stroke(
-        pos2(c.x - 2.0 * u, c.y - 2.0 * u),
-        6.5 * u,
-        Stroke::new(1.9 * u, col),
-    );
-    line(
-        p,
-        vec![
-            pos2(c.x + 2.8 * u, c.y + 2.8 * u),
-            pos2(c.x + 9.0 * u, c.y + 9.0 * u),
-        ],
-        2.0 * u,
-        col,
-    );
+    glyph(p, c, s, col, ikon::CARI, false);
 }
 
+/// Menu tiga titik.
 pub fn dots_vertical(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    for dy in [-6.5, 0.0, 6.5] {
-        p.circle_filled(pos2(c.x, c.y + dy * u), 1.9 * u, col);
-    }
+    glyph(p, c, s, col, ikon::MENU, false);
 }
 
+/// Kirim pesan.
 pub fn send(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    fill(
-        p,
-        vec![q(-9.0, -8.0), q(10.0, 0.0), q(-9.0, 8.0), q(-6.0, 0.0)],
-        col,
-    );
+    glyph(p, c, s, col, ikon::KIRIM, true);
 }
 
+/// Mikrofon (pesan suara).
 pub fn mic(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    p.rect_filled(
-        Rect::from_two_pos(q(-3.5, -10.0), q(3.5, 2.0)),
-        3.5 * u,
-        col,
-    );
-    line(p, arc(q(0.0, -1.0), 7.5 * u, 0.0, PI), 1.8 * u, col);
-    line(p, vec![q(0.0, 6.5), q(0.0, 10.5)], 1.8 * u, col);
-    line(p, vec![q(-3.0, 10.5), q(3.0, 10.5)], 1.8 * u, col);
+    glyph(p, c, s, col, ikon::MIKROFON, false);
 }
 
+/// Emoji.
 pub fn emoji(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    p.circle_stroke(c, 9.0 * u, Stroke::new(1.8 * u, col));
-    for dx in [-3.2, 3.2] {
-        p.circle_filled(pos2(c.x + dx * u, c.y - 2.5 * u), 1.3 * u, col);
-    }
-    line(
-        p,
-        arc(pos2(c.x, c.y + 0.5 * u), 5.2 * u, 0.2 * PI, 0.8 * PI),
-        1.8 * u,
-        col,
-    );
+    glyph(p, c, s, col, ikon::EMOJI, false);
 }
 
-/// Penjepit kertas.
+/// Tambah lampiran (tanda +, seperti WhatsApp Desktop).
 pub fn attach(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let (sin, cos) = 0.7_f32.sin_cos();
-    let rot = |pt: Pos2| {
-        let (x, y) = (pt.x, pt.y);
-        pos2(c.x + (x * cos - y * sin) * u, c.y + (x * sin + y * cos) * u)
-    };
-    let mut pts = vec![pos2(4.0, -6.0), pos2(4.0, 3.0)];
-    pts.extend(arc(pos2(0.0, 3.0), 4.0, 0.0, PI));
-    pts.push(pos2(-4.0, -7.0));
-    pts.extend(arc(pos2(-1.5, -7.0), 2.5, PI, 2.0 * PI));
-    pts.push(pos2(1.0, 2.0));
-    line(p, pts.into_iter().map(rot).collect(), 1.8 * u, col);
+    glyph(p, c, s, col, ikon::TAMBAH, false);
 }
 
 /// Satu centang: pesan sudah diterima server.
@@ -129,44 +80,19 @@ pub fn check(p: &Painter, c: Pos2, s: f32, col: Color32) {
     );
 }
 
-/// Jam: pesan sedang dikirim.
+/// Jam (pesan sedang dikirim).
 pub fn clock(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    p.circle_stroke(c, 7.5 * u, Stroke::new(1.7 * u, col));
-    line(p, vec![c, pos2(c.x, c.y - 4.5 * u)], 1.7 * u, col);
-    line(p, vec![c, pos2(c.x + 3.2 * u, c.y + 2.0 * u)], 1.7 * u, col);
+    glyph(p, c, s, col, ikon::JAM, false);
 }
 
-/// Tanda seru dalam lingkaran: pengiriman gagal.
+/// Tanda seru dalam lingkaran (gagal).
 pub fn alert(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    p.circle_filled(c, 8.0 * u, col);
-    line(
-        p,
-        vec![pos2(c.x, c.y - 4.0 * u), pos2(c.x, c.y + 1.0 * u)],
-        1.9 * u,
-        Color32::WHITE,
-    );
-    p.circle_filled(pos2(c.x, c.y + 4.2 * u), 1.1 * u, Color32::WHITE);
+    glyph(p, c, s, col, ikon::GALAT, false);
 }
 
-/// Pintu dengan panah keluar.
+/// Keluar (logout).
 pub fn logout(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    line(
-        p,
-        vec![q(2.0, -9.0), q(-8.0, -9.0), q(-8.0, 9.0), q(2.0, 9.0)],
-        1.9 * u,
-        col,
-    );
-    line(p, vec![q(-2.0, 0.0), q(9.5, 0.0)], 1.9 * u, col);
-    line(
-        p,
-        vec![q(5.5, -4.0), q(9.5, 0.0), q(5.5, 4.0)],
-        1.9 * u,
-        col,
-    );
+    glyph(p, c, s, col, ikon::KELUAR, false);
 }
 
 /// Satu siluet orang di dalam lingkaran avatar berpusat `c` berjari-jari `r`.
@@ -300,260 +226,108 @@ pub fn double_check(p: &Painter, c: Pos2, s: f32, col: Color32) {
     );
 }
 
-/// Panah "diteruskan".
+/// Panah diteruskan.
 pub fn forward(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    line(
-        p,
-        vec![q(-8.0, 6.0), q(-8.0, 0.0), q(1.0, -4.0)],
-        1.9 * u,
-        col,
-    );
-    fill(p, vec![q(1.0, -9.0), q(10.0, -2.0), q(1.0, 5.0)], col);
+    glyph(p, c, s, col, ikon::TERUSKAN, false);
 }
 
-/// Lingkaran dicoret: pesan dihapus.
+/// Lingkaran dicoret (pesan dihapus).
 pub fn blocked(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    p.circle_stroke(c, 8.0 * u, Stroke::new(1.7 * u, col));
-    line(
-        p,
-        vec![
-            pos2(c.x - 5.6 * u, c.y - 5.6 * u),
-            pos2(c.x + 5.6 * u, c.y + 5.6 * u),
-        ],
-        1.7 * u,
-        col,
-    );
+    glyph(p, c, s, col, ikon::DILARANG, false);
 }
 
 /// Gagang telepon (panggilan suara).
 pub fn phone(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    let mut pts = vec![q(-8.0, -8.0)];
-    pts.extend(arc(q(-3.0, -3.0), 7.0 * u, PI * 1.15, PI * 0.15 + PI));
-    line(p, pts, 1.9 * u, col);
-    line(
-        p,
-        vec![
-            q(-8.0, -8.0),
-            q(-8.0, -4.0),
-            q(-4.5, 1.0),
-            q(1.0, 4.5),
-            q(5.0, 4.5),
-            q(8.0, 8.0),
-        ],
-        1.9 * u,
-        col,
-    );
+    glyph(p, c, s, col, ikon::TELEPON, false);
 }
 
 /// Kamera video (panggilan video).
 pub fn video(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    p.rect_stroke(
-        Rect::from_two_pos(q(-10.0, -6.0), q(3.0, 6.0)),
-        2.5 * u,
-        Stroke::new(1.8 * u, col),
-        eframe::egui::StrokeKind::Inside,
-    );
-    fill(
-        p,
-        vec![q(5.0, -2.0), q(10.0, -6.0), q(10.0, 6.0), q(5.0, 2.0)],
-        col,
-    );
+    glyph(p, c, s, col, ikon::VIDEO, false);
 }
 
-/// Cincin status (tab Status).
+/// Status (lingkaran putus-putus).
 pub fn status_ring(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    for (a0, a1) in [(0.1, 1.9), (2.2, 4.0), (4.3, 6.1)] {
-        line(p, arc(c, 9.0 * u, a0, a1), 1.9 * u, col);
-    }
-    p.circle_stroke(c, 4.5 * u, Stroke::new(1.9 * u, col));
+    glyph(p, c, s, col, ikon::STATUS, false);
 }
 
-/// Gelembung dengan gelombang suara (tab Saluran).
+/// Saluran (pengeras suara).
 pub fn channels(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    p.circle_stroke(c, 2.2 * u, Stroke::new(1.9 * u, col));
-    line(p, arc(c, 6.0 * u, -0.9, 0.9), 1.8 * u, col);
-    line(p, arc(c, 6.0 * u, PI - 0.9, PI + 0.9), 1.8 * u, col);
-    line(p, arc(c, 10.0 * u, -0.75, 0.75), 1.8 * u, col);
-    line(p, arc(c, 10.0 * u, PI - 0.75, PI + 0.75), 1.8 * u, col);
+    glyph(p, c, s, col, ikon::SALURAN, false);
 }
 
-/// Tiga orang (tab Komunitas).
+/// Komunitas.
 pub fn people(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    for (dx, r) in [(-7.0, 2.6), (7.0, 2.6), (0.0, 3.4)] {
-        p.circle_stroke(
-            pos2(c.x + dx * u, c.y - 3.5 * u),
-            r * u,
-            Stroke::new(1.7 * u, col),
-        );
-    }
-    line(
-        p,
-        arc(pos2(c.x, c.y + 9.0 * u), 6.5 * u, PI * 1.12, PI * 1.88),
-        1.8 * u,
-        col,
-    );
-    line(
-        p,
-        arc(
-            pos2(c.x - 9.5 * u, c.y + 8.0 * u),
-            4.5 * u,
-            PI * 1.3,
-            PI * 1.95,
-        ),
-        1.7 * u,
-        col,
-    );
-    line(
-        p,
-        arc(
-            pos2(c.x + 9.5 * u, c.y + 8.0 * u),
-            4.5 * u,
-            PI * 1.05,
-            PI * 1.7,
-        ),
-        1.7 * u,
-        col,
-    );
+    glyph(p, c, s, col, ikon::KOMUNITAS, false);
 }
 
-/// Kotak arsip dengan panah ke bawah.
+/// Arsip.
 pub fn archive(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    p.rect_stroke(
-        Rect::from_two_pos(q(-9.0, -9.0), q(9.0, -4.0)),
-        1.5 * u,
-        Stroke::new(1.7 * u, col),
-        eframe::egui::StrokeKind::Inside,
-    );
-    line(
-        p,
-        vec![q(-7.5, -4.0), q(-7.5, 9.0), q(7.5, 9.0), q(7.5, -4.0)],
-        1.7 * u,
-        col,
-    );
-    line(p, vec![q(0.0, -1.0), q(0.0, 5.5)], 1.7 * u, col);
-    line(
-        p,
-        vec![q(-3.0, 2.5), q(0.0, 5.5), q(3.0, 2.5)],
-        1.7 * u,
-        col,
-    );
+    glyph(p, c, s, col, ikon::ARSIP, false);
 }
 
-/// Segitiga "putar" (video, pesan suara).
+/// Putar (video, pesan suara).
 pub fn play(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    fill(p, vec![q(-5.0, -8.0), q(8.0, 0.0), q(-5.0, 8.0)], col);
+    glyph(p, c, s, col, ikon::PUTAR, true);
 }
 
-/// Panah unduh dengan garis dasar.
+/// Unduh.
 pub fn unduh(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    let w = 2.0 * u;
-    line(p, vec![q(0.0, -8.0), q(0.0, 5.0)], w, col);
-    line(p, vec![q(-5.5, 0.0), q(0.0, 5.5), q(5.5, 0.0)], w, col);
-    line(p, vec![q(-7.0, 9.0), q(7.0, 9.0)], w, col);
+    glyph(p, c, s, col, ikon::UNDUH, false);
 }
 
-/// Lembar dokumen dengan sudut terlipat.
+/// Dokumen.
 pub fn dokumen(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    let w = 1.6 * u;
-    line(
-        p,
-        vec![
-            q(2.0, -10.0),
-            q(-7.0, -10.0),
-            q(-7.0, 10.0),
-            q(7.0, 10.0),
-            q(7.0, -5.0),
-            q(2.0, -10.0),
-        ],
-        w,
-        col,
-    );
-    line(p, vec![q(2.0, -10.0), q(2.0, -5.0), q(7.0, -5.0)], w, col);
-    line(p, vec![q(-4.0, 1.0), q(4.0, 1.0)], w, col);
-    line(p, vec![q(-4.0, 5.0), q(4.0, 5.0)], w, col);
+    glyph(p, c, s, col, ikon::DOKUMEN, false);
 }
 
-/// Penanda lokasi (pin).
-pub fn pin(p: &Painter, c: Pos2, s: f32, col: Color32, lubang: Color32) {
-    let u = s / 24.0;
-    let kepala = pos2(c.x, c.y - 3.0 * u);
-    p.circle_filled(kepala, 7.0 * u, col);
-    fill(
-        p,
-        vec![
-            pos2(c.x - 6.0 * u, c.y),
-            pos2(c.x + 6.0 * u, c.y),
-            pos2(c.x, c.y + 10.0 * u),
-        ],
-        col,
-    );
-    p.circle_filled(kepala, 2.8 * u, lubang);
+/// Penanda lokasi (terisi).
+pub fn pin(p: &Painter, c: Pos2, s: f32, col: Color32, _lubang: Color32) {
+    glyph(p, c, s, col, ikon::LOKASI, true);
 }
 
-/// Panah kembali (kiri).
+/// Panah kembali.
 pub fn kembali(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    let w = 2.0 * u;
-    line(p, vec![q(8.0, 0.0), q(-7.0, 0.0)], w, col);
-    line(p, vec![q(-1.0, -6.5), q(-7.5, 0.0), q(-1.0, 6.5)], w, col);
+    glyph(p, c, s, col, ikon::KEMBALI, false);
 }
 
-/// Paku penanda (chat disematkan).
+/// Paku sematan (chat disematkan).
 pub fn sematan(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    // Kepala paku miring 45°, batang ke kiri bawah.
-    fill(
-        p,
-        vec![
-            q(1.0, -9.0),
-            q(9.0, -1.0),
-            q(5.0, 1.0),
-            q(1.5, 4.5),
-            q(-4.5, -1.5),
-            q(-1.0, -5.0),
-        ],
-        col,
-    );
-    line(p, vec![q(-1.5, 1.5), q(-8.0, 8.0)], 1.8 * u, col);
+    glyph(p, c, s, col, ikon::SEMATKAN, false);
 }
 
 /// Pengeras suara dicoret (chat dibisukan).
 pub fn bisu(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let u = s / 24.0;
-    let q = |x: f32, y: f32| pos2(c.x + x * u, c.y + y * u);
-    fill(
-        p,
-        vec![
-            q(-9.0, -3.5),
-            q(-5.0, -3.5),
-            q(1.0, -8.5),
-            q(1.0, 8.5),
-            q(-5.0, 3.5),
-            q(-9.0, 3.5),
-        ],
-        col,
-    );
-    let w = 1.8 * u;
-    line(p, vec![q(4.5, -3.5), q(11.0, 3.5)], w, col);
-    line(p, vec![q(4.5, 3.5), q(11.0, -3.5)], w, col);
+    glyph(p, c, s, col, ikon::BISU, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui;
+
+    /// Setiap ikon yang dipakai benar-benar ada di font subset (bukan kotak kosong).
+    #[test]
+    fn semua_ikon_ada_di_font() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for (nama, kode, isi) in crate::ikon_fluent::SEMUA {
+                let family = if *isi {
+                    crate::theme::ikon_isi_family()
+                } else {
+                    crate::theme::ikon_family()
+                };
+                let g = ui.painter().layout_no_wrap(
+                    kode.to_string(),
+                    egui::FontId::new(24.0, family),
+                    egui::Color32::WHITE,
+                );
+                let glyph = &g.rows[0].glyphs[0];
+                assert_eq!(glyph.chr, *kode, "{nama}");
+                assert!(!glyph.uv_rect.is_nothing(), "ikon {nama} tidak ada di font");
+                assert!(glyph.advance_width > 20.0, "ikon {nama} terlalu sempit");
+            }
+        });
+        out.textures_delta.clear();
+    }
 }

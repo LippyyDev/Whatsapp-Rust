@@ -17,6 +17,7 @@ pub mod diag;
 pub mod events;
 pub mod format;
 pub mod icons;
+pub mod ikon_fluent;
 pub mod media;
 pub mod model;
 pub mod net;

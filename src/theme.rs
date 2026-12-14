@@ -174,9 +174,63 @@ fn font_definitions() -> FontDefinitions {
         emoji.insert(0, nama);
     }
     fonts.families.insert(emoji_family(), emoji);
+    // Ikon Fluent UI System Icons (subset kecil, lihat assets/ikon/).
+    for (nama, data, family) in [
+        (
+            "fluent-regular",
+            &include_bytes!("../assets/ikon/fluent-regular.ttf")[..],
+            ikon_family(),
+        ),
+        (
+            "fluent-filled",
+            &include_bytes!("../assets/ikon/fluent-filled.ttf")[..],
+            ikon_isi_family(),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(nama.to_owned(), Arc::new(FontData::from_static(data)));
+        fonts.families.insert(family, vec![nama.to_owned()]);
+    }
     fonts.families.insert(FontFamily::Proportional, biasa);
     fonts.families.insert(semibold(), tebal);
     fonts
+}
+
+/// Keluarga font ikon Fluent bergaya garis.
+pub fn ikon_family() -> FontFamily {
+    FontFamily::Name("ikon".into())
+}
+
+/// Keluarga font ikon Fluent bergaya terisi.
+pub fn ikon_isi_family() -> FontFamily {
+    FontFamily::Name("ikon-isi".into())
+}
+
+/// Label menu berikon: glyph Fluent lalu teks, seperti menu WhatsApp.
+pub fn label_ikon(kode: char, teks: &str, warna: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &kode.to_string(),
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::new(18.0, ikon_family()),
+            color: warna,
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    job.append(
+        teks,
+        10.0,
+        egui::TextFormat {
+            font_id: font(14.5),
+            color: warna,
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    job
 }
 
 /// Keluarga font untuk potongan teks berisi emoji.

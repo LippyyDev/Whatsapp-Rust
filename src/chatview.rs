@@ -184,28 +184,62 @@ fn menu_pesan(ui: &mut egui::Ui, msg: &ChatMessage) -> Option<AksiPesan> {
             }
         });
         ui.separator();
-        if ui.button("Balas").clicked() {
+        if ui
+            .button(theme::label_ikon(
+                crate::ikon_fluent::BALAS,
+                "Balas",
+                ui.visuals().text_color(),
+            ))
+            .clicked()
+        {
             aksi = Some(AksiPesan::Balas(msg.clone()));
         }
-        if !msg.text.is_empty() && ui.button("Salin").clicked() {
+        if !msg.text.is_empty()
+            && ui
+                .button(theme::label_ikon(
+                    crate::ikon_fluent::SALIN,
+                    "Salin",
+                    ui.visuals().text_color(),
+                ))
+                .clicked()
+        {
             aksi = Some(AksiPesan::Salin(msg.text.clone()));
         }
         if msg.from_me
             && msg.media.is_none()
             && !msg.text.is_empty()
             && umur < BATAS_EDIT
-            && ui.button("Edit").clicked()
+            && ui
+                .button(theme::label_ikon(
+                    crate::ikon_fluent::EDIT,
+                    "Edit",
+                    ui.visuals().text_color(),
+                ))
+                .clicked()
         {
             aksi = Some(AksiPesan::Edit(msg.clone()));
         }
     }
-    if ui.button("Hapus untuk saya").clicked() {
+    if ui
+        .button(theme::label_ikon(
+            crate::ikon_fluent::HAPUS,
+            "Hapus untuk saya",
+            ui.visuals().text_color(),
+        ))
+        .clicked()
+    {
         aksi = Some(AksiPesan::HapusUntukSaya(msg.clone()));
     }
     if msg.from_me
         && !msg.deleted
         && umur < BATAS_HAPUS_SEMUA
-        && ui.button("Hapus untuk semua orang").clicked()
+        && ui
+            .button(theme::label_ikon(
+                crate::ikon_fluent::HAPUS,
+                "Hapus untuk semua orang",
+                ui.visuals().text_color(),
+            ))
+            .clicked()
     {
         aksi = Some(AksiPesan::HapusUntukSemua(msg.clone()));
     }

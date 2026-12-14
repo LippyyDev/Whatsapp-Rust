@@ -146,3 +146,5 @@ Logika dipisah dari UI supaya bisa diuji tanpa jaringan dan tanpa jendela.
 ## Lisensi
 
 Belum ditentukan oleh pemilik repositori. Tanpa lisensi, kode ini secara bawaan belum boleh dipakai ulang pihak lain.
+
+Ikon memakai [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) dari Microsoft (lisensi MIT), dalam bentuk font kecil berisi ikon yang dipakai saja. Lihat `assets/ikon/LISENSI-FLUENT.txt` dan `assets/ikon/buat_subset.py`.
