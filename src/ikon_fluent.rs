@@ -39,6 +39,14 @@ pub const PANGGILAN_TAK_TERJAWAB: char = '\u{F24E}';
 pub const GRUP: char = '\u{F5A9}';
 pub const MATA: char = '\u{E5F3}';
 pub const PANAH_BAWAH: char = '\u{F2A4}';
+pub const KAMERA_GALERI: char = '\u{F489}';
+pub const PROFIL: char = '\u{E929}';
+pub const KUNCI: char = '\u{E790}';
+pub const LONCENG: char = '\u{F115}';
+pub const TEMA: char = '\u{F33C}';
+pub const PENYIMPANAN: char = '\u{F72C}';
+pub const BANTUAN: char = '\u{F63E}';
+pub const KAMERA: char = '\u{F255}';
 
 // Gaya terisi (font fluent-filled.ttf).
 pub const CHAT_ISI: char = '\u{F287}';
@@ -89,6 +97,14 @@ pub const SEMUA: &[(&str, char, bool)] = &[
     ("GRUP", GRUP, false),
     ("MATA", MATA, false),
     ("PANAH_BAWAH", PANAH_BAWAH, false),
+    ("KAMERA_GALERI", KAMERA_GALERI, false),
+    ("PROFIL", PROFIL, false),
+    ("KUNCI", KUNCI, false),
+    ("LONCENG", LONCENG, false),
+    ("TEMA", TEMA, false),
+    ("PENYIMPANAN", PENYIMPANAN, false),
+    ("BANTUAN", BANTUAN, false),
+    ("KAMERA", KAMERA, false),
     ("CHAT_ISI", CHAT_ISI, true),
     ("KIRIM", KIRIM, true),
     ("LOKASI", LOKASI, true),

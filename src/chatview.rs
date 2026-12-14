@@ -925,7 +925,13 @@ fn kotak_media(
         }
     };
     // Foto dan stiker diunduh otomatis begitu terlihat.
-    if m.jenis.unduh_otomatis() && slot.is_none() && ui.is_rect_visible(ui.max_rect()) {
+    // Berkas kita yang masih dikirim belum bisa "diunduh" (belum ada di server).
+    let masih_dikirim = msg.from_me && msg.status == MessageStatus::Mengirim;
+    if m.jenis.unduh_otomatis()
+        && slot.is_none()
+        && !masih_dikirim
+        && ui.is_rect_visible(ui.max_rect())
+    {
         minta(false);
     }
     match m.jenis {

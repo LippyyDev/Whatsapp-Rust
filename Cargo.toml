@@ -23,6 +23,8 @@ eframe = { version = "0.38", default-features = false, features = [
 # Fitur `color_fonts` membuat egui menggambar emoji berwarna (COLR/CBDT/sbix)
 # dari font emoji sistem, bukan siluet hitam-putih.
 epaint = { version = "0.38", default-features = false, features = ["color_fonts"] }
+# Dialog pilih berkas bawaan sistem (kirim foto, video, dokumen).
+rfd = "0.18"
 qrcode = { version = "0.15", default-features = false }
 # Hanya dekoder yang dibutuhkan (foto profil JPEG, gambar PNG/WebP); tanpa pengkode.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

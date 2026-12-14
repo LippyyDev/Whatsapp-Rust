@@ -92,6 +92,17 @@ pub struct ObrolanApp {
     saluran_diminta: bool,
     /// Status yang sedang tampil dan sejak kapan (untuk maju otomatis).
     status_mulai: Option<((Option<String>, usize), Instant)>,
+    /// Hasil dialog pilih berkas yang sedang terbuka.
+    pilih_berkas: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    /// Dialog kirim berkas.
+    dialog_kirim: Option<DialogKirim>,
+}
+
+/// Isi dialog kirim berkas.
+struct DialogKirim {
+    chat_id: String,
+    berkas: Vec<PathBuf>,
+    keterangan: String,
 }
 
 /// Isi dialog teruskan.
@@ -143,6 +154,8 @@ impl ObrolanApp {
             saluran_dibuka: None,
             saluran_diminta: false,
             status_mulai: None,
+            pilih_berkas: None,
+            dialog_kirim: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -408,6 +421,176 @@ impl ObrolanApp {
         let efek = self.state.open_chat(chat.id.clone(), chat.kind, messages);
         self.run_effects(vec![efek]);
         self.jump_to_bottom = true;
+    }
+
+    /// Membuka dialog pilih berkas bawaan sistem di utas terpisah (supaya
+    /// jendela tetap digambar); hasilnya diambil di `pump`.
+    fn buka_pemilih_berkas(&mut self, media: bool) {
+        if self.pilih_berkas.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pilih_berkas = Some(rx);
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title(if media {
+                "Pilih foto atau video"
+            } else {
+                "Pilih dokumen"
+            });
+            if media {
+                dialog = dialog.add_filter(
+                    "Foto & video",
+                    &["jpg", "jpeg", "png", "webp", "mp4", "m4v", "3gp"],
+                );
+            }
+            let hasil = dialog.pick_files().unwrap_or_default();
+            let _ = tx.send(hasil);
+        });
+    }
+
+    /// Menampung berkas yang dipilih atau diseret ke jendela.
+    fn siapkan_kirim(&mut self, berkas: Vec<PathBuf>) {
+        let Some(open) = &self.state.open else {
+            return;
+        };
+        let berkas: Vec<PathBuf> = berkas.into_iter().filter(|p| p.is_file()).collect();
+        if berkas.is_empty() {
+            return;
+        }
+        let keterangan = std::mem::take(&mut self.input);
+        self.dialog_kirim = Some(DialogKirim {
+            chat_id: open.id.clone(),
+            berkas,
+            keterangan,
+        });
+    }
+
+    /// Dialog sebelum mengirim berkas: daftar berkas dan keterangan.
+    fn dialog_kirim_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(mut dialog) = self.dialog_kirim.take() else {
+            return;
+        };
+        let mut selesai: Option<bool> = None;
+        let judul = self.state.title_of(
+            &dialog.chat_id,
+            ChatKind::from_jid(&dialog.chat_id).unwrap_or(ChatKind::Direct),
+        );
+        egui::Modal::new(egui::Id::unique(("dialog", "kirim"))).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(
+                RichText::new(format!("Kirim ke {judul}"))
+                    .font(theme::font_semibold(17.0))
+                    .color(pal.text),
+            );
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    let mut hapus = None;
+                    for (i, p) in dialog.berkas.iter().enumerate() {
+                        let nama = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let (jenis, _) = crate::media::jenis_berkas(&nama);
+                        let ukuran = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(jenis.ikon())
+                                    .family(theme::emoji_family())
+                                    .size(20.0),
+                            );
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&nama).color(pal.text))
+                                        .truncate(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        jenis.label(),
+                                        crate::model::ukuran_berkas(ukuran)
+                                    ))
+                                    .size(12.0)
+                                    .color(pal.text_secondary),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_button(ui, pal, 28.0, |pt, c| {
+                                    icons::tutup(pt, c, 16.0, pal.text_secondary)
+                                })
+                                .on_hover_text("Hapus dari daftar")
+                                .clicked()
+                                {
+                                    hapus = Some(i);
+                                }
+                            });
+                        });
+                    }
+                    if let Some(i) = hapus {
+                        dialog.berkas.remove(i);
+                    }
+                });
+            ui.add_space(8.0);
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut dialog.keterangan)
+                    .hint_text("Tambahkan keterangan…")
+                    .desired_width(f32::INFINITY),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                selesai = Some(true);
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Batal").clicked() {
+                    selesai = Some(false);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = format!("Kirim ({})", dialog.berkas.len());
+                    if !dialog.berkas.is_empty() && primary_button(ui, pal, &label).clicked() {
+                        selesai = Some(true);
+                    }
+                });
+            });
+        });
+        if ui_escape(ctx) {
+            selesai = Some(false);
+        }
+        match selesai {
+            None => self.dialog_kirim = Some(dialog),
+            Some(false) => {
+                if self.input.is_empty() {
+                    self.input = dialog.keterangan;
+                }
+            }
+            Some(true) => {
+                if !self.state.can_send() {
+                    self.state.apply(BackendEvent::Notice(
+                        "Belum tersambung; berkas belum bisa dikirim.".into(),
+                    ));
+                    self.dialog_kirim = Some(dialog);
+                    return;
+                }
+                let mut balasan = self.balas.take().map(|m| Balasan {
+                    text: m.preview(),
+                    msg_id: m.id,
+                    sender: m.sender,
+                });
+                for (i, path) in dialog.berkas.into_iter().enumerate() {
+                    self.command(Command::KirimBerkas {
+                        chat_id: dialog.chat_id.clone(),
+                        path,
+                        keterangan: if i == 0 {
+                            dialog.keterangan.clone()
+                        } else {
+                            String::new()
+                        },
+                        balasan: balasan.take(),
+                    });
+                }
+                self.jump_to_bottom = true;
+            }
+        }
     }
 
     /// Menjalankan pilihan dari menu sebuah pesan.
@@ -865,6 +1048,52 @@ impl ObrolanApp {
         self.logout_dialog(ui.ctx(), &pal);
         self.dialog_hapus_ui(ui.ctx(), &pal);
         self.dialog_teruskan_ui(ui.ctx(), &pal);
+        // Berkas dari dialog pilih berkas, atau yang diseret ke jendela.
+        if let Some(rx) = &self.pilih_berkas {
+            match rx.try_recv() {
+                Ok(berkas) => {
+                    self.pilih_berkas = None;
+                    self.siapkan_kirim(berkas);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.pilih_berkas = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+        let diseret: Vec<PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        if !diseret.is_empty() {
+            self.siapkan_kirim(diseret);
+        }
+        let melayang = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+        if melayang && self.state.open.is_some() && self.tab == Tab::Chat {
+            egui::Area::new(egui::Id::unique("seret-berkas"))
+                .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(pal.header_bg)
+                        .corner_radius(14)
+                        .inner_margin(Margin::symmetric(28, 20))
+                        .stroke(egui::Stroke::new(2.0, pal.accent))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Lepaskan untuk mengirim ke chat ini")
+                                    .font(theme::font_semibold(16.0))
+                                    .color(pal.text),
+                            );
+                        });
+                });
+        }
+        self.dialog_kirim_ui(ui.ctx(), &pal);
         if let Some(p) = self.state.panggilan_masuk.clone()
             && let Some(a) = bagian::panggilan_masuk(ui.ctx(), &pal, &self.state.names, &p)
         {
@@ -1983,10 +2212,33 @@ impl ObrolanApp {
         let mut kirim = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            // Lampiran dan emoji belum tersedia: tampil redup agar tata letaknya sama.
-            let redup = pal.text_secondary.gamma_multiply(0.5);
-            icon_button(ui, pal, 40.0, |p, c| icons::attach(p, c, 24.0, redup))
-                .on_hover_text("Lampiran belum tersedia");
+            let tombol_lampiran = icon_button(ui, pal, 40.0, |p, c| {
+                icons::attach(p, c, 24.0, pal.text_secondary)
+            })
+            .on_hover_text("Lampirkan");
+            let mut pilih: Option<bool> = None;
+            egui::Popup::menu(&tombol_lampiran).show(|ui| {
+                let warna = ui.visuals().text_color();
+                if ui
+                    .button(theme::label_ikon(ikon::DOKUMEN, "Dokumen", warna))
+                    .clicked()
+                {
+                    pilih = Some(false);
+                }
+                if ui
+                    .button(theme::label_ikon(
+                        ikon::KAMERA_GALERI,
+                        "Foto & video",
+                        warna,
+                    ))
+                    .clicked()
+                {
+                    pilih = Some(true);
+                }
+            });
+            if let Some(media) = pilih {
+                self.buka_pemilih_berkas(media);
+            }
             let tombol_emoji = icon_button(ui, pal, 40.0, |p, c| {
                 icons::emoji(p, c, 24.0, pal.text_secondary)
             })

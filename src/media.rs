@@ -71,6 +71,81 @@ pub fn ekstensi(jenis: JenisMedia, mime: Option<&str>, nama: Option<&str>) -> St
         .to_owned()
 }
 
+/// Jenis lampiran dan MIME untuk berkas yang akan dikirim, menurut
+/// ekstensinya. Berkas lain dikirim sebagai dokumen.
+pub fn jenis_berkas(nama: &str) -> (JenisMedia, &'static str) {
+    let ext = nama
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => (JenisMedia::Gambar, "image/jpeg"),
+        "png" => (JenisMedia::Gambar, "image/png"),
+        "webp" => (JenisMedia::Gambar, "image/webp"),
+        "mp4" | "m4v" => (JenisMedia::Video, "video/mp4"),
+        "3gp" => (JenisMedia::Video, "video/3gpp"),
+        "mp3" => (JenisMedia::Audio, "audio/mpeg"),
+        "ogg" | "opus" => (JenisMedia::Audio, "audio/ogg"),
+        "m4a" | "aac" => (JenisMedia::Audio, "audio/mp4"),
+        "pdf" => (JenisMedia::Dokumen, "application/pdf"),
+        "doc" => (JenisMedia::Dokumen, "application/msword"),
+        "docx" => (
+            JenisMedia::Dokumen,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        "xls" => (JenisMedia::Dokumen, "application/vnd.ms-excel"),
+        "xlsx" => (
+            JenisMedia::Dokumen,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        "ppt" => (JenisMedia::Dokumen, "application/vnd.ms-powerpoint"),
+        "pptx" => (
+            JenisMedia::Dokumen,
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        "txt" => (JenisMedia::Dokumen, "text/plain"),
+        "zip" => (JenisMedia::Dokumen, "application/zip"),
+        _ => (JenisMedia::Dokumen, "application/octet-stream"),
+    }
+}
+
+/// Batas ukuran berkas yang dikirim (WhatsApp: 16 MB untuk foto/video
+/// biasa; dokumen sampai 2 GB, tetapi klien ini membaca seluruh berkas ke
+/// memori, jadi dibatasi lebih kecil).
+pub const MAKS_KIRIM_MEDIA: u64 = 64 * 1024 * 1024;
+pub const MAKS_KIRIM_DOKUMEN: u64 = 100 * 1024 * 1024;
+
+/// Gambar kecil JPEG (sisi terpanjang 100 px) untuk dikirim bersama foto.
+pub fn buat_thumbnail(gambar: &image::DynamicImage) -> Option<Vec<u8>> {
+    let kecil = gambar.thumbnail(100, 100).to_rgb8();
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 60);
+    enc.encode_image(&kecil).ok()?;
+    Some(out)
+}
+
+/// Menyiapkan foto untuk dikirim: dikonversi ke JPEG (WhatsApp menampilkan
+/// foto sebagai JPEG) dan diperkecil bila sisi terpanjang lebih dari 2560 px.
+/// Hasil: (bytes JPEG, lebar, tinggi, gambar kecil).
+/// Foto siap kirim: (JPEG, lebar, tinggi, gambar kecil).
+pub type FotoSiap = (Vec<u8>, u32, u32, Option<Vec<u8>>);
+
+pub fn siapkan_foto(asli: &[u8]) -> Result<FotoSiap, String> {
+    let mut gambar =
+        image::load_from_memory(asli).map_err(|e| format!("foto tidak terbaca: {e}"))?;
+    if gambar.width().max(gambar.height()) > 2560 {
+        gambar = gambar.resize(2560, 2560, image::imageops::FilterType::Triangle);
+    }
+    let thumb = buat_thumbnail(&gambar);
+    let rgb = gambar.to_rgb8();
+    let (l, t) = (rgb.width(), rgb.height());
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+        .encode_image(&rgb)
+        .map_err(|e| format!("foto gagal dikodekan: {e}"))?;
+    Ok((out, l, t, thumb))
+}
+
 /// Lokasi tembolok sebuah lampiran: aman sebagai nama berkas Windows dan
 /// unik per (chat, pesan).
 pub fn lokasi_berkas(dir: &Path, chat_id: &str, msg_id: &str, ext: &str) -> PathBuf {
@@ -203,6 +278,37 @@ mod tests {
         );
         // Ekstensi aneh dari pengirim tidak dipakai.
         assert_eq!(ekstensi(JenisMedia::Dokumen, None, Some("x.e x e")), "bin");
+    }
+
+    #[test]
+    fn jenis_berkas_menurut_ekstensi() {
+        assert_eq!(
+            jenis_berkas("Liburan.JPG"),
+            (JenisMedia::Gambar, "image/jpeg")
+        );
+        assert_eq!(jenis_berkas("klip.mp4").0, JenisMedia::Video);
+        assert_eq!(jenis_berkas("lagu.mp3").0, JenisMedia::Audio);
+        assert_eq!(
+            jenis_berkas("laporan.pdf"),
+            (JenisMedia::Dokumen, "application/pdf")
+        );
+        assert_eq!(jenis_berkas("tanpa_ekstensi").1, "application/octet-stream");
+    }
+
+    #[test]
+    fn foto_dikonversi_ke_jpeg_dengan_gambar_kecil() {
+        let img = image::RgbaImage::from_pixel(300, 200, image::Rgba([200, 30, 30, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let (jpeg, l, t, thumb) = siapkan_foto(&png).unwrap();
+        assert_eq!((l, t), (300, 200));
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+        let thumb = thumb.unwrap();
+        let kecil = image::load_from_memory(&thumb).unwrap();
+        assert!(kecil.width() <= 100 && kecil.height() <= 100);
+        assert!(siapkan_foto(b"bukan foto").is_err());
     }
 
     #[test]

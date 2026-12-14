@@ -774,6 +774,7 @@ async fn after_fatal(
                 ))),
             },
             Command::SendText { .. }
+            | Command::KirimBerkas { .. }
             | Command::Reaksi { .. }
             | Command::Bintangi { .. }
             | Command::AmbilRiwayat { .. }
@@ -1527,6 +1528,17 @@ async fn run_session(
                 Some(Command::SendText { chat_id, text, balasan }) => {
                     queue_send(&client, &shared, &mut sends, chat_id, text, balasan).await;
                 }
+                Some(Command::KirimBerkas { chat_id, path, keterangan, balasan }) => {
+                    sends.spawn(kirim_berkas(
+                        client.clone(),
+                        shared.clone(),
+                        dirs.media_dir(),
+                        chat_id,
+                        path,
+                        keterangan,
+                        balasan,
+                    ));
+                }
                 Some(Command::Reaksi { target, emoji }) => {
                     sends.spawn(kirim_reaksi(client.clone(), shared.clone(), target, emoji));
                 }
@@ -1659,6 +1671,288 @@ async fn stop_session(handle: BotHandle, client: Arc<Client>) {
 
 /// Menyimpan pesan keluar (status "mengirim") lalu mengirimnya di tugas
 /// terpisah, supaya loop perintah tetap tanggap dan urutan tampilan terjaga.
+/// Berkas yang sudah dibaca dan disiapkan untuk dikirim.
+struct BerkasSiap {
+    data: Vec<u8>,
+    jenis: crate::model::JenisMedia,
+    mime: &'static str,
+    nama: String,
+    lebar: u32,
+    tinggi: u32,
+    thumb: Option<Vec<u8>>,
+}
+
+fn siapkan_berkas(path: &std::path::Path) -> Result<BerkasSiap, String> {
+    use crate::media;
+    use crate::model::JenisMedia;
+    let nama = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "berkas".to_owned());
+    let ukuran = std::fs::metadata(path)
+        .map_err(|e| format!("{nama}: {e}"))?
+        .len();
+    let (jenis, mime) = media::jenis_berkas(&nama);
+    let batas = if jenis == JenisMedia::Dokumen {
+        media::MAKS_KIRIM_DOKUMEN
+    } else {
+        media::MAKS_KIRIM_MEDIA
+    };
+    if ukuran > batas {
+        return Err(format!(
+            "{nama} terlalu besar ({}; batas {})",
+            crate::model::ukuran_berkas(ukuran),
+            crate::model::ukuran_berkas(batas)
+        ));
+    }
+    let data = std::fs::read(path).map_err(|e| format!("{nama}: {e}"))?;
+    if jenis == JenisMedia::Gambar {
+        // Foto rusak/aneh dikirim sebagai dokumen saja.
+        if let Ok((jpeg, lebar, tinggi, thumb)) = media::siapkan_foto(&data) {
+            return Ok(BerkasSiap {
+                data: jpeg,
+                jenis,
+                mime: "image/jpeg",
+                nama,
+                lebar,
+                tinggi,
+                thumb,
+            });
+        }
+        return Ok(BerkasSiap {
+            data,
+            jenis: JenisMedia::Dokumen,
+            mime,
+            nama,
+            lebar: 0,
+            tinggi: 0,
+            thumb: None,
+        });
+    }
+    Ok(BerkasSiap {
+        data,
+        jenis,
+        mime,
+        nama,
+        lebar: 0,
+        tinggi: 0,
+        thumb: None,
+    })
+}
+
+/// Mengirim berkas: disimpan dulu sebagai pesan "mengirim" (tampil dengan
+/// gambar kecilnya), lalu diunggah, dikirim, dan statusnya diperbarui.
+#[allow(clippy::too_many_arguments)]
+async fn kirim_berkas(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    dir: std::path::PathBuf,
+    chat_id: ChatId,
+    path: std::path::PathBuf,
+    keterangan: String,
+    balasan: Option<crate::model::Balasan>,
+) {
+    use crate::model::{InfoMedia, JenisMedia};
+    use whatsapp_rust::media::{
+        AudioOptions, DocumentOptions, ImageOptions, VideoOptions, audio_message, document_message,
+        image_message, video_message,
+    };
+    use whatsapp_rust::waproto::protobuf::Message as _;
+
+    let (Some(kind), Ok(jid)) = (ChatKind::from_jid(&chat_id), chat_id.parse::<Jid>()) else {
+        return;
+    };
+    let p = path.clone();
+    let siap = match tokio::task::spawn_blocking(move || siapkan_berkas(&p)).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            shared.emit.emit(BackendEvent::Notice(format!(
+                "Berkas tidak bisa dikirim: {e}"
+            )));
+            return;
+        }
+        Err(e) => {
+            log::warn!("tugas berkas terhenti: {e}");
+            return;
+        }
+    };
+    let keterangan = keterangan.trim().to_owned();
+    let message_id = client.generate_message_id();
+    let msg_id = message_id.as_str().to_owned();
+    let info = InfoMedia {
+        jenis: siap.jenis,
+        thumb: siap.thumb.clone(),
+        lebar: siap.lebar,
+        tinggi: siap.tinggi,
+        ukuran: siap.data.len() as u64,
+        nama: (siap.jenis == JenisMedia::Dokumen).then(|| siap.nama.clone()),
+        detail: Some(siap.mime.to_owned()),
+        ..Default::default()
+    };
+    let message = ChatMessage {
+        id: msg_id.clone(),
+        chat_id: chat_id.clone(),
+        sender: SENDER_SAYA.to_owned(),
+        from_me: true,
+        text: if siap.jenis == JenisMedia::Audio {
+            String::new()
+        } else {
+            keterangan.clone()
+        },
+        timestamp: now_secs(),
+        status: MessageStatus::Mengirim,
+        quote: balasan.as_ref().map(|b| crate::model::Quote {
+            sender: b.sender.clone(),
+            text: b.text.clone(),
+        }),
+        media: Some(Box::new(info)),
+        ..Default::default()
+    };
+    // Salinan berkas di tembolok supaya langsung bisa dibuka tanpa diunduh.
+    // Ekstensi sama dengan yang dihitung saat membuka lampiran nanti (nama
+    // berkas hanya ada di pesan dokumen).
+    let ext = crate::media::ekstensi(
+        siap.jenis,
+        Some(siap.mime),
+        (siap.jenis == JenisMedia::Dokumen).then_some(siap.nama.as_str()),
+    );
+    let tembolok = crate::media::lokasi_berkas(&dir, &chat_id, &msg_id, &ext);
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&tembolok, &siap.data);
+    let item = NewMessage {
+        message: message.clone(),
+        kind,
+        read: true,
+        media_proto: None,
+    };
+    if let Err(e) = db(&shared.store, move |s| s.insert_message(&item).map(|_| ())).await {
+        shared.emit.emit(BackendEvent::Notice(format!(
+            "Berkas tidak bisa disimpan: {e}"
+        )));
+        return;
+    }
+    shared.emit.emit(BackendEvent::Message { message, kind });
+
+    let konteks = balasan.map(|b| {
+        let pengirim = if b.sender == SENDER_SAYA {
+            shared.own_ids().into_iter().next().unwrap_or_default()
+        } else {
+            b.sender.clone()
+        };
+        Box::new(whatsapp_rust::wacore::proto_helpers::build_quote_context(
+            b.msg_id,
+            pengirim,
+            &wa::Message::text(b.text),
+        ))
+    });
+
+    let hasil: Result<wa::Message, String> = async {
+        if !*shared.online.borrow() {
+            return Err("belum tersambung".to_owned());
+        }
+        let tipe = match siap.jenis {
+            JenisMedia::Gambar => whatsapp_rust::download::MediaType::Image,
+            JenisMedia::Video | JenisMedia::Gif => whatsapp_rust::download::MediaType::Video,
+            JenisMedia::Audio | JenisMedia::PesanSuara => whatsapp_rust::download::MediaType::Audio,
+            _ => whatsapp_rust::download::MediaType::Document,
+        };
+        let unggah = tokio::time::timeout(
+            Duration::from_secs(300),
+            client.upload(siap.data, tipe, Default::default()),
+        )
+        .await
+        .map_err(|_| "waktu habis mengunggah".to_owned())?
+        .map_err(|e| format!("unggah gagal: {e}"))?;
+        let mut pesan = match siap.jenis {
+            JenisMedia::Gambar => {
+                let mut o = ImageOptions::default().with_mimetype(siap.mime);
+                if !keterangan.is_empty() {
+                    o = o.with_caption(keterangan.clone());
+                }
+                if let Some(t) = siap.thumb.clone() {
+                    o = o.with_jpeg_thumbnail(t);
+                }
+                if let Some(k) = konteks {
+                    o = o.with_context_info(k);
+                }
+                let mut m = image_message(unggah, o);
+                if let Some(img) = m.image_message.as_option_mut() {
+                    img.width = Some(siap.lebar);
+                    img.height = Some(siap.tinggi);
+                }
+                m
+            }
+            JenisMedia::Video | JenisMedia::Gif => {
+                let mut o = VideoOptions::default().with_mimetype(siap.mime);
+                if !keterangan.is_empty() {
+                    o = o.with_caption(keterangan.clone());
+                }
+                if let Some(k) = konteks {
+                    o = o.with_context_info(k);
+                }
+                video_message(unggah, o)
+            }
+            JenisMedia::Audio | JenisMedia::PesanSuara => {
+                let mut o = AudioOptions::default().with_mimetype(siap.mime);
+                if let Some(k) = konteks {
+                    o = o.with_context_info(k);
+                }
+                audio_message(unggah, o)
+            }
+            _ => {
+                let mut o = DocumentOptions::default()
+                    .with_mimetype(siap.mime)
+                    .with_file_name(siap.nama.clone())
+                    .with_title(siap.nama.clone());
+                if !keterangan.is_empty() {
+                    o = o.with_caption(keterangan.clone());
+                }
+                if let Some(k) = konteks {
+                    o = o.with_context_info(k);
+                }
+                document_message(unggah, o)
+            }
+        };
+        let request = SendRequest::new(&jid, pesan.clone())
+            .with_options(SendOptions::default().with_message_id(message_id));
+        tokio::time::timeout(BATAS_WAKTU_KIRIM, client.send(request))
+            .await
+            .map_err(|_| "waktu habis menunggu server".to_owned())?
+            .map_err(|e| e.to_string())?;
+        // Simpan tanpa gambar kecil (sudah tersimpan terpisah).
+        if let Some(img) = pesan.image_message.as_option_mut() {
+            img.jpeg_thumbnail = None;
+        }
+        Ok(pesan)
+    }
+    .await;
+
+    let (status, galat) = match hasil {
+        Ok(pesan) => {
+            let proto = pesan.encode_to_vec();
+            let (c, m) = (chat_id.clone(), msg_id.clone());
+            let _ = db(&shared.store, move |s| s.set_media_proto(&c, &m, &proto)).await;
+            (MessageStatus::Terkirim, None)
+        }
+        Err(e) => (MessageStatus::Gagal, Some(e)),
+    };
+    let (c, m) = (chat_id.clone(), msg_id.clone());
+    let _ = db(&shared.store, move |s| {
+        s.set_status(&c, &m, status).map(|_| ())
+    })
+    .await;
+    shared.emit.emit(BackendEvent::StatusChanged {
+        chat_id,
+        msg_id,
+        status,
+    });
+    if let Some(e) = galat {
+        shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Berkas gagal terkirim: {e}")));
+    }
+}
+
 /// Kumpulan rujukan pesan untuk API pustaka (chat, pengirim).
 struct RujukanPesan {
     chat: Jid,

@@ -59,6 +59,14 @@ REGULAR = {
     "GRUP": "People24Regular",
     "MATA": "Eye24Regular",
     "PANAH_BAWAH": "ChevronDown24Regular",
+    "KAMERA_GALERI": "Image24Regular",
+    "PROFIL": "PersonCircle24Regular",
+    "KUNCI": "LockClosed24Regular",
+    "LONCENG": "Alert24Regular",
+    "TEMA": "DarkTheme24Regular",
+    "PENYIMPANAN": "Storage24Regular",
+    "BANTUAN": "QuestionCircle24Regular",
+    "KAMERA": "Camera24Regular",
 }
 FILLED = {
     "CHAT_ISI": "Chat24Filled",

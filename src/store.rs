@@ -708,6 +708,16 @@ impl Store {
         Ok(out)
     }
 
+    /// Menyimpan pesan lampiran asli setelah berkas terkirim (untuk dibuka dan
+    /// diteruskan nanti).
+    pub fn set_media_proto(&self, chat_id: &str, msg_id: &str, proto: &[u8]) -> StoreResult<()> {
+        self.conn.execute(
+            "UPDATE messages SET media_proto = ?3 WHERE chat_id = ?1 AND msg_id = ?2",
+            params![chat_id, msg_id, proto],
+        )?;
+        Ok(())
+    }
+
     /// Menandai/mencabut bintang sebuah pesan. `true` bila berubah.
     pub fn set_bintang(&self, chat_id: &str, msg_id: &str, ya: bool) -> StoreResult<bool> {
         let n = self.conn.execute(

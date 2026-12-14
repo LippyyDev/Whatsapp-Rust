@@ -12,6 +12,13 @@ pub enum Command {
         /// Pesan yang dibalas (dikutip), bila ada.
         balasan: Option<crate::model::Balasan>,
     },
+    /// Kirim berkas (foto, video, audio, dokumen) dari disk.
+    KirimBerkas {
+        chat_id: ChatId,
+        path: std::path::PathBuf,
+        keterangan: String,
+        balasan: Option<crate::model::Balasan>,
+    },
     /// Beri (atau cabut, bila `emoji` kosong) reaksi pada sebuah pesan.
     Reaksi { target: TargetPesan, emoji: String },
     /// Beri atau cabut bintang sebuah pesan (ikut ke ponsel).
