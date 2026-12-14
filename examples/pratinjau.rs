@@ -376,6 +376,12 @@ fn data_contoh() -> SharedStore {
     ];
     store.insert_batch(&media).unwrap();
     store.offer_name(RINA, "Rina", NameSource::Resmi).unwrap();
+    // Reaksi contoh pada beberapa pesan.
+    store.set_reaksi(RINA, "r1", "me", "😍", sekarang).unwrap();
+    store.set_reaksi(RINA, "r1", RINA, "🔥", sekarang).unwrap();
+    store.set_reaksi(RINA, "r5", RINA, "👍", sekarang).unwrap();
+    store.set_reaksi(BUDI, "b5", "me", "❤️", sekarang).unwrap();
+    store.set_reaksi(BUDI, "b5", BUDI, "❤️", sekarang).unwrap();
     // Contoh pengaturan chat: Budi disematkan, grup keluarga dibisukan,
     // satu chat diarsipkan.
     use obrolan::model::AksiChat;
@@ -466,6 +472,17 @@ fn main() -> eframe::Result {
                     match other {
                         "chat" => app.open_chat_by_id(BUDI),
                         "grup" => app.open_chat_by_id(GRUP),
+                        "balas" => {
+                            app.open_chat_by_id(BUDI);
+                            let m = obrolan::model::ChatMessage {
+                                id: "b5".into(),
+                                chat_id: BUDI.into(),
+                                sender: BUDI.into(),
+                                text: "Sip, sampai ketemu besok!".into(),
+                                ..Default::default()
+                            };
+                            app.jalankan_aksi_pesan(&ctx, obrolan::chatview::AksiPesan::Balas(m));
+                        }
                         "media" | "media2" => {
                             app.open_chat_by_id(RINA);
                             for (id, gambar) in [

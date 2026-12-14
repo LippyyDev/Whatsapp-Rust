@@ -9,6 +9,18 @@ pub enum Command {
     SendText {
         chat_id: ChatId,
         text: String,
+        /// Pesan yang dibalas (dikutip), bila ada.
+        balasan: Option<crate::model::Balasan>,
+    },
+    /// Beri (atau cabut, bila `emoji` kosong) reaksi pada sebuah pesan.
+    Reaksi { target: TargetPesan, emoji: String },
+    /// Ubah isi pesan teks milik sendiri.
+    EditPesan { target: TargetPesan, text: String },
+    /// Hapus pesan: untuk semua orang (pesan sendiri) atau untuk saya.
+    HapusPesan {
+        target: TargetPesan,
+        untuk_semua: bool,
+        ts: i64,
     },
     /// Minta foto profil untuk (JID, apakah grup). Diantrekan dan dibatasi lajunya.
     Avatars(Vec<(String, bool)>),
@@ -36,6 +48,27 @@ pub enum Command {
     Restart,
     /// Tutup dengan rapi.
     Quit,
+}
+
+/// Pesan yang dituju sebuah perintah.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetPesan {
+    pub chat_id: ChatId,
+    pub msg_id: String,
+    /// Pengirim (JID) atau [`crate::model::SENDER_SAYA`].
+    pub sender: String,
+    pub from_me: bool,
+}
+
+impl TargetPesan {
+    pub fn dari(msg: &crate::model::ChatMessage) -> Self {
+        Self {
+            chat_id: msg.chat_id.clone(),
+            msg_id: msg.id.clone(),
+            sender: msg.sender.clone(),
+            from_me: msg.from_me,
+        }
+    }
 }
 
 /// Kabar dari backend ke UI.

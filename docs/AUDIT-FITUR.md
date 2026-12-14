@@ -14,7 +14,7 @@ Keterangan status:
 
 Kolom "Pustaka" merujuk ke `whatsapp-rust` 0.8: ✔ ada API-nya, ✖ tidak ada.
 
-Terakhir diperbarui bersama commit yang menambahkan arsip, sematkan, dan bisukan.
+Terakhir diperbarui bersama commit yang menambahkan reaksi dan menu pesan.
 
 ## 1. Akun dan koneksi
 
@@ -61,16 +61,17 @@ Terakhir diperbarui bersama commit yang menambahkan arsip, sematkan, dan bisukan
 | Centang: terkirim, sampai, dibaca (biru) | ✅ | ✔ | |
 | Mengirim tanda "dibaca" ke pengirim | ✅ | ✔ `mark_as_read` | Saat chat dibuka. |
 | Balasan dengan kutipan (tampil) | ✅ | ✔ | |
-| Membalas dengan kutipan (kirim) | ❌ | ✔ `build_quote_context` | |
+| Membalas dengan kutipan (kirim) | ✅ | ✔ `build_quote_context` | Klik kanan pesan → Balas; Esc membatalkan. |
 | Pesan diteruskan (tampil) | ✅ | ✔ | |
 | Meneruskan pesan (kirim) | ❌ | ✔ `forward_message` | |
 | Pesan diedit (tampil) | ✅ | ✔ | |
-| Mengedit pesan sendiri | ❌ | ✔ `edit_message` | |
+| Mengedit pesan sendiri | ✅ | ✔ `edit_message` | Pesan teks, dalam 15 menit. |
 | Pesan dihapus untuk semua (tampil) | ✅ | ✔ | |
-| Menghapus pesan (untuk saya / semua) | ❌ | ✔ `revoke_message`, `delete_message_for_me` | |
-| Reaksi emoji (tampil dan kirim) | ❌ | ✔ `send_reaction` | Tahap berikutnya. |
+| Menghapus pesan (untuk saya / semua) | ✅ | ✔ `revoke_message`, `delete_message_for_me` | Untuk semua: pesan sendiri, ± 2 hari. |
+| Reaksi emoji (tampil dan kirim) | ✅ | ✔ `send_reaction` | Pil reaksi di bawah gelembung (arahkan kursor untuk melihat siapa); 6 reaksi cepat di menu klik kanan. Reaksi dari riwayat lama belum ikut. |
 | Bintangi pesan | ❌ | ✔ `star_message` | |
 | Sematkan pesan | ❌ | ✔ `pin_message` | |
+| Salin teks pesan | ✅ | — | Klik kanan → Salin, atau seleksi teks. |
 | Mention `@nama` | 🟡 | ✔ `mentioned_jid` | Teks tampil, belum disorot. |
 | Pesan sementara (disappearing) | 🟡 | ✔ | Pesan tampil; pengaturan timer belum ada. |
 | Pesan sekali lihat | ❌ | ✔ | |
@@ -145,8 +146,7 @@ Proyek lain yang dipakai sebagai pembanding fitur (bukan sumber kode):
 
 ## Urutan pengerjaan berikutnya
 
-1. Reaksi (tampil + kirim), balas dengan kutipan, hapus dan edit pesan
-   sendiri lewat menu klik-kanan pesan.
+1. ~~Reaksi, balas, edit, hapus lewat menu klik-kanan pesan~~ (selesai).
 2. Indikator "sedang mengetik…" dan notifikasi Windows untuk pesan baru.
 3. Kirim foto dan dokumen (tombol klip), lalu pesan suara.
 4. Muat pesan lebih lama saat menggulir ke atas.

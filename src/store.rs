@@ -25,7 +25,7 @@ fn flags_dari(m: &ChatMessage) -> i64 {
         | (if m.deleted { FLAG_DIHAPUS } else { 0 })
 }
 
-const VERSI_SKEMA: i64 = 5;
+const VERSI_SKEMA: i64 = 6;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -188,6 +188,22 @@ impl Store {
                  ALTER TABLE chats ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE chats ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;
                  PRAGMA user_version = 5;
+                 COMMIT;",
+            )?;
+        }
+        if versi < 6 {
+            // v6: reaksi emoji, satu per orang per pesan.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE IF NOT EXISTS reactions(
+                     chat_id TEXT NOT NULL,
+                     msg_id TEXT NOT NULL,
+                     reactor TEXT NOT NULL,
+                     emoji TEXT NOT NULL,
+                     ts INTEGER NOT NULL,
+                     PRIMARY KEY(chat_id, msg_id, reactor)
+                 );
+                 PRAGMA user_version = 6;
                  COMMIT;",
             )?;
         }
@@ -483,11 +499,81 @@ impl Store {
                     })),
                     None => None,
                 },
+                reaksi: Vec::new(),
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
         out.reverse();
+        drop(stmt);
+        let mut stmt = self.conn.prepare(
+            "SELECT msg_id, emoji, reactor FROM reactions WHERE chat_id = ?1 ORDER BY ts",
+        )?;
+        let mut reaksi: std::collections::HashMap<String, Vec<(String, String)>> =
+            std::collections::HashMap::new();
+        for baris in stmt.query_map(params![chat_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
+            let (msg_id, emoji, reactor) = baris?;
+            reaksi.entry(msg_id).or_default().push((emoji, reactor));
+        }
+        for m in &mut out {
+            if let Some(r) = reaksi.remove(&m.id) {
+                m.reaksi = r;
+            }
+        }
         Ok(out)
+    }
+
+    /// Menyimpan reaksi seseorang pada sebuah pesan; emoji kosong berarti
+    /// reaksinya dicabut. Reaksi yang lebih lama dari yang tersimpan diabaikan.
+    /// `true` bila ada yang berubah.
+    pub fn set_reaksi(
+        &self,
+        chat_id: &str,
+        msg_id: &str,
+        reactor: &str,
+        emoji: &str,
+        ts: i64,
+    ) -> StoreResult<bool> {
+        let n = if emoji.is_empty() {
+            self.conn.execute(
+                "DELETE FROM reactions WHERE chat_id = ?1 AND msg_id = ?2 AND reactor = ?3
+                 AND ts <= ?4",
+                params![chat_id, msg_id, reactor, ts],
+            )?
+        } else {
+            self.conn.execute(
+                "INSERT INTO reactions(chat_id, msg_id, reactor, emoji, ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(chat_id, msg_id, reactor) DO UPDATE
+                 SET emoji = excluded.emoji, ts = excluded.ts
+                 WHERE excluded.ts >= reactions.ts AND reactions.emoji <> excluded.emoji",
+                params![chat_id, msg_id, reactor, emoji, ts],
+            )?
+        };
+        Ok(n > 0)
+    }
+
+    /// Menghapus satu pesan dari riwayat lokal (hapus untuk saya).
+    pub fn hapus_pesan(&mut self, chat_id: &str, msg_id: &str) -> StoreResult<bool> {
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "DELETE FROM messages WHERE chat_id = ?1 AND msg_id = ?2",
+            params![chat_id, msg_id],
+        )?;
+        tx.execute(
+            "DELETE FROM reactions WHERE chat_id = ?1 AND msg_id = ?2",
+            params![chat_id, msg_id],
+        )?;
+        if n > 0 {
+            refresh_preview(&tx, chat_id)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
     }
 
     /// Pesan lampiran asli (protobuf) untuk diunduh, beserta jenisnya.
@@ -690,26 +776,40 @@ impl Store {
 fn refresh_preview(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> rusqlite::Result<()> {
     let terakhir: Option<ChatMessage> = tx
         .query_row(
-            "SELECT body, from_me, flags FROM messages WHERE chat_id = ?1
+            "SELECT body, from_me, flags, media_kind, media_name, media_secs
+             FROM messages WHERE chat_id = ?1
              ORDER BY ts DESC, rowid DESC LIMIT 1",
             params![chat_id],
             |r| {
                 let flags: i64 = r.get(2)?;
+                let media = r
+                    .get::<_, Option<i64>>(3)?
+                    .and_then(JenisMedia::from_code)
+                    .map(|jenis| -> rusqlite::Result<Box<InfoMedia>> {
+                        Ok(Box::new(InfoMedia {
+                            jenis,
+                            nama: r.get(4)?,
+                            detik: r.get(5)?,
+                            ..Default::default()
+                        }))
+                    })
+                    .transpose()?;
                 Ok(ChatMessage {
                     text: r.get(0)?,
                     from_me: r.get(1)?,
                     deleted: flags & FLAG_DIHAPUS != 0,
+                    media,
                     ..Default::default()
                 })
             },
         )
         .optional()?;
-    if let Some(pesan) = terakhir {
-        tx.execute(
-            "UPDATE chats SET preview = ?2 WHERE id = ?1",
-            params![chat_id, pesan.preview()],
-        )?;
-    }
+    // Tanpa pesan tersisa (semua dihapus untuk saya), pratinjau dikosongkan.
+    let pratinjau = terakhir.map(|p| p.preview()).unwrap_or_default();
+    tx.execute(
+        "UPDATE chats SET preview = ?2 WHERE id = ?1",
+        params![chat_id, pratinjau],
+    )?;
     Ok(())
 }
 
@@ -1158,6 +1258,33 @@ mod tests {
         s.offer_alias("9@lid", "62811@s.whatsapp.net").unwrap();
         assert_eq!(s.chat_kanonik("9@lid").unwrap(), BUDI);
         assert_eq!(s.chat_kanonik("8@lid").unwrap(), "8@lid");
+    }
+
+    #[test]
+    fn reaksi_disimpan_diganti_dicabut_dan_ikut_dimuat() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "halo", false))
+            .unwrap();
+        assert!(s.set_reaksi(BUDI, "a", BUDI, "👍", 11).unwrap());
+        assert!(s.set_reaksi(BUDI, "a", "me", "❤️", 12).unwrap());
+        // Reaksi yang lebih lama tidak menimpa yang lebih baru.
+        assert!(!s.set_reaksi(BUDI, "a", BUDI, "😂", 5).unwrap());
+        assert!(s.set_reaksi(BUDI, "a", BUDI, "😂", 13).unwrap());
+        let m = &s.load_messages(BUDI, 10).unwrap()[0];
+        assert_eq!(
+            m.reaksi,
+            vec![
+                ("❤️".to_owned(), "me".to_owned()),
+                ("😂".to_owned(), BUDI.to_owned())
+            ]
+        );
+        // Emoji kosong mencabut reaksi.
+        assert!(s.set_reaksi(BUDI, "a", "me", "", 20).unwrap());
+        assert_eq!(s.load_messages(BUDI, 10).unwrap()[0].reaksi.len(), 1);
+        // Hapus untuk saya membuang pesan beserta reaksinya.
+        assert!(s.hapus_pesan(BUDI, "a").unwrap());
+        assert!(s.load_messages(BUDI, 10).unwrap().is_empty());
+        assert_eq!(s.load_chats().unwrap()[0].preview, "");
     }
 
     #[test]

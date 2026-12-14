@@ -316,6 +316,19 @@ async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Resu
                 convert::Aksi::Edit { id, from_me, text } => {
                     store.apply_edit(&id, from_me, &text)?
                 }
+                convert::Aksi::Reaksi {
+                    chat_id,
+                    target_id,
+                    reactor,
+                    emoji,
+                    ts,
+                } => {
+                    if store.set_reaksi(&chat_id, &target_id, &reactor, &emoji, ts)? {
+                        vec![chat_id]
+                    } else {
+                        Vec::new()
+                    }
+                }
                 convert::Aksi::Baru(_) => Vec::new(),
             };
             ada_perubahan |= !chats.is_empty();
@@ -668,7 +681,10 @@ async fn after_fatal(
                     "Sesi belum bisa dihapus: {e}"
                 ))),
             },
-            Command::SendText { .. } => emit.emit(BackendEvent::Notice(
+            Command::SendText { .. }
+            | Command::Reaksi { .. }
+            | Command::EditPesan { .. }
+            | Command::HapusPesan { .. } => emit.emit(BackendEvent::Notice(
                 "Belum tersambung, pesan tidak dikirim.".into(),
             )),
             Command::Avatars(_)
@@ -1221,8 +1237,17 @@ async fn run_session(
                         let _ = avatar_tx.send(PermintaanAvatar { jid, grup, gagal: 0 });
                     }
                 }
-                Some(Command::SendText { chat_id, text }) => {
-                    queue_send(&client, &shared, &mut sends, chat_id, text).await;
+                Some(Command::SendText { chat_id, text, balasan }) => {
+                    queue_send(&client, &shared, &mut sends, chat_id, text, balasan).await;
+                }
+                Some(Command::Reaksi { target, emoji }) => {
+                    sends.spawn(kirim_reaksi(client.clone(), shared.clone(), target, emoji));
+                }
+                Some(Command::EditPesan { target, text }) => {
+                    sends.spawn(edit_pesan(client.clone(), shared.clone(), target, text));
+                }
+                Some(Command::HapusPesan { target, untuk_semua, ts }) => {
+                    sends.spawn(hapus_pesan(client.clone(), shared.clone(), target, untuk_semua, ts));
                 }
                 Some(Command::AturChat { chat_id, aksi }) => {
                     sends.spawn(atur_chat_server(client.clone(), shared.clone(), chat_id, aksi));
@@ -1317,12 +1342,185 @@ async fn stop_session(handle: BotHandle, client: Arc<Client>) {
 
 /// Menyimpan pesan keluar (status "mengirim") lalu mengirimnya di tugas
 /// terpisah, supaya loop perintah tetap tanggap dan urutan tampilan terjaga.
+/// Kumpulan rujukan pesan untuk API pustaka (chat, pengirim).
+struct RujukanPesan {
+    chat: Jid,
+    pengirim: Option<Jid>,
+    msg_id: String,
+    from_me: bool,
+}
+
+impl RujukanPesan {
+    fn dari(target: &crate::events::TargetPesan) -> Result<Self, String> {
+        let chat: Jid = target
+            .chat_id
+            .parse()
+            .map_err(|e| format!("chat tidak valid: {e}"))?;
+        // Di grup, pesan orang lain harus menyebut pengirimnya.
+        let pengirim = if target.chat_id.ends_with("@g.us") && !target.from_me {
+            Some(
+                target
+                    .sender
+                    .parse::<Jid>()
+                    .map_err(|e| format!("pengirim tidak valid: {e}"))?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            chat,
+            pengirim,
+            msg_id: target.msg_id.clone(),
+            from_me: target.from_me,
+        })
+    }
+
+    fn rujukan(&self) -> Result<whatsapp_rust::MessageRef<'_>, String> {
+        whatsapp_rust::MessageRef::new(
+            &self.chat,
+            whatsapp_rust::MessageId::new(&self.msg_id).map_err(|e| format!("{e:?}"))?,
+            self.pengirim.as_ref(),
+            self.from_me,
+        )
+        .map_err(|e| format!("{e:?}"))
+    }
+}
+
+fn harus_online(shared: &Shared) -> bool {
+    if *shared.online.borrow() {
+        return true;
+    }
+    shared.emit.emit(BackendEvent::Notice(
+        "Belum tersambung; coba lagi setelah tersambung.".into(),
+    ));
+    false
+}
+
+async fn kirim_reaksi(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    target: crate::events::TargetPesan,
+    emoji: String,
+) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let hasil = async {
+        let r = RujukanPesan::dari(&target)?;
+        client
+            .send_reaction(&r.rujukan()?, &emoji)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    match hasil {
+        Ok(_) => {
+            let ts = now_secs();
+            let simpan = db(&shared.store, move |s| {
+                s.set_reaksi(&target.chat_id, &target.msg_id, SENDER_SAYA, &emoji, ts)
+            })
+            .await;
+            if simpan.is_ok() {
+                shared.emit.emit(BackendEvent::Reload);
+            }
+        }
+        Err(e) => shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Reaksi gagal dikirim: {e}"))),
+    }
+}
+
+async fn edit_pesan(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    target: crate::events::TargetPesan,
+    text: String,
+) {
+    let text = text.trim().to_owned();
+    if text.is_empty() || !target.from_me || !harus_online(&shared) {
+        return;
+    }
+    let hasil = async {
+        let r = RujukanPesan::dari(&target)?;
+        let permintaan =
+            whatsapp_rust::EditRequest::new(r.rujukan()?, wa::Message::text(text.clone()));
+        client
+            .edit_message(permintaan)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    match hasil {
+        Ok(_) => {
+            let id = target.msg_id.clone();
+            if db(&shared.store, move |s| s.apply_edit(&id, true, &text))
+                .await
+                .is_ok()
+            {
+                shared.emit.emit(BackendEvent::Reload);
+            }
+        }
+        Err(e) => shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Pesan gagal diedit: {e}"))),
+    }
+}
+
+async fn hapus_pesan(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    target: crate::events::TargetPesan,
+    untuk_semua: bool,
+    ts: i64,
+) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let hasil = async {
+        let r = RujukanPesan::dari(&target)?;
+        if untuk_semua {
+            client
+                .revoke_message(&r.rujukan()?)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        } else {
+            client
+                .chat_actions()
+                .delete_message_for_me(&r.rujukan()?, true, Some(ts))
+                .await
+                .map_err(|e| e.to_string())
+        }
+    }
+    .await;
+    match hasil {
+        Ok(()) => {
+            let t = target.clone();
+            let simpan = db(&shared.store, move |s| {
+                if untuk_semua {
+                    s.mark_deleted(&t.msg_id, true).map(|_| ())
+                } else {
+                    s.hapus_pesan(&t.chat_id, &t.msg_id).map(|_| ())
+                }
+            })
+            .await;
+            if simpan.is_ok() {
+                shared.emit.emit(BackendEvent::Reload);
+            }
+        }
+        Err(e) => shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Pesan gagal dihapus: {e}"))),
+    }
+}
+
 async fn queue_send(
     client: &Arc<Client>,
     shared: &Arc<Shared>,
     sends: &mut JoinSet<()>,
     chat_id: ChatId,
     text: String,
+    balasan: Option<crate::model::Balasan>,
 ) {
     let text = text.trim().to_owned();
     if text.is_empty() {
@@ -1345,8 +1543,25 @@ async fn queue_send(
         text: text.clone(),
         timestamp: now_secs(),
         status: MessageStatus::Mengirim,
+        quote: balasan.as_ref().map(|b| crate::model::Quote {
+            sender: b.sender.clone(),
+            text: b.text.clone(),
+        }),
         ..Default::default()
     };
+    // Konteks kutipan untuk server: ID pesan, pengirimnya, dan isinya.
+    let konteks = balasan.map(|b| {
+        let pengirim = if b.sender == SENDER_SAYA {
+            shared.own_ids().into_iter().next().unwrap_or_default()
+        } else {
+            b.sender.clone()
+        };
+        whatsapp_rust::wacore::proto_helpers::build_quote_context(
+            b.msg_id,
+            pengirim,
+            &wa::Message::text(b.text),
+        )
+    });
     let item = NewMessage {
         message: message.clone(),
         kind,
@@ -1365,7 +1580,12 @@ async fn queue_send(
     let shared = shared.clone();
     let msg_id = message_id.as_str().to_owned();
     sends.spawn(async move {
-        let request = SendRequest::new(&jid, wa::Message::text(text))
+        use whatsapp_rust::wacore::proto_helpers::MessageBuilderExt as _;
+        let isi = match konteks {
+            Some(k) => wa::Message::text_with_context(text, k),
+            None => wa::Message::text(text),
+        };
+        let request = SendRequest::new(&jid, isi)
             .with_options(SendOptions::default().with_message_id(message_id));
         let outcome = tokio::time::timeout(BATAS_WAKTU_KIRIM, client.send(request)).await;
         let (status, error) = match outcome {
@@ -1589,6 +1809,7 @@ mod tests {
             &mut sends,
             "62811@s.whatsapp.net".into(),
             "  halo  ".into(),
+            None,
         )
         .await;
         // Pesan langsung tersimpan sebagai "mengirim" sebelum ada hasil jaringan.
@@ -1639,6 +1860,7 @@ mod tests {
             &mut sends,
             "62811@s.whatsapp.net".into(),
             "   ".into(),
+            None,
         )
         .await;
         queue_send(
@@ -1647,6 +1869,7 @@ mod tests {
             &mut sends,
             "status@broadcast".into(),
             "x".into(),
+            None,
         )
         .await;
         assert!(sends.is_empty());

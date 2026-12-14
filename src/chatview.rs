@@ -101,10 +101,11 @@ pub fn message_row(
     let lebar = ui.available_width() - slot_avatar;
     let porsi = 0.85 - 0.20 * ((lebar - 450.0) / 450.0).clamp(0.0, 1.0);
     let maks = (lebar * porsi).clamp(200.0, 900.0);
-    if msg.from_me {
+    let rect = if msg.from_me {
         ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
-            bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks);
-        });
+            bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks)
+        })
+        .inner
     } else {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -114,9 +115,149 @@ pub fn message_row(
                     view.gambar(ui, rect.center(), 14.0, &msg.sender, false, pal);
                 }
             }
-            bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks);
+            bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks)
+        })
+        .inner
+    };
+    if !msg.reaksi.is_empty() {
+        gambar_reaksi(ui, pal, names, msg, rect);
+    }
+    // Klik kanan pada gelembung: reaksi, balas, salin, edit, hapus.
+    if let Some(aksi) = view.aksi {
+        let resp = ui.interact(rect, ui.scope_id().with(("pesan", &msg.id)), Sense::click());
+        resp.context_menu(|ui| {
+            if let Some(a) = menu_pesan(ui, msg) {
+                *aksi.borrow_mut() = Some(a);
+                ui.close();
+            }
         });
     }
+}
+
+/// Aksi dari menu sebuah pesan, dijalankan oleh aplikasi setelah frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AksiPesan {
+    Balas(ChatMessage),
+    Salin(String),
+    /// Emoji kosong berarti mencabut reaksi sendiri.
+    Reaksi(ChatMessage, String),
+    Edit(ChatMessage),
+    HapusUntukSaya(ChatMessage),
+    HapusUntukSemua(ChatMessage),
+}
+
+/// Reaksi cepat seperti di WhatsApp.
+pub const REAKSI_CEPAT: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+/// Batas waktu mengedit (15 menit) dan menghapus untuk semua orang (± 2 hari),
+/// mengikuti WhatsApp.
+pub const BATAS_EDIT: i64 = 15 * 60;
+pub const BATAS_HAPUS_SEMUA: i64 = 60 * 3600;
+
+fn menu_pesan(ui: &mut egui::Ui, msg: &ChatMessage) -> Option<AksiPesan> {
+    let mut aksi = None;
+    let umur = format::now_secs() - msg.timestamp;
+    if !msg.deleted {
+        let milik_saya = msg
+            .reaksi
+            .iter()
+            .find(|(_, siapa)| siapa == SENDER_SAYA)
+            .map(|(e, _)| e.as_str());
+        ui.horizontal(|ui| {
+            for emoji in REAKSI_CEPAT {
+                let dipilih = milik_saya == Some(emoji);
+                let tombol = egui::Button::new(
+                    RichText::new(emoji)
+                        .family(theme::emoji_family())
+                        .size(20.0),
+                )
+                .selected(dipilih)
+                .frame(dipilih);
+                if ui.add(tombol).clicked() {
+                    let e = if dipilih {
+                        String::new()
+                    } else {
+                        emoji.to_owned()
+                    };
+                    aksi = Some(AksiPesan::Reaksi(msg.clone(), e));
+                }
+            }
+        });
+        ui.separator();
+        if ui.button("Balas").clicked() {
+            aksi = Some(AksiPesan::Balas(msg.clone()));
+        }
+        if !msg.text.is_empty() && ui.button("Salin").clicked() {
+            aksi = Some(AksiPesan::Salin(msg.text.clone()));
+        }
+        if msg.from_me
+            && msg.media.is_none()
+            && !msg.text.is_empty()
+            && umur < BATAS_EDIT
+            && ui.button("Edit").clicked()
+        {
+            aksi = Some(AksiPesan::Edit(msg.clone()));
+        }
+    }
+    if ui.button("Hapus untuk saya").clicked() {
+        aksi = Some(AksiPesan::HapusUntukSaya(msg.clone()));
+    }
+    if msg.from_me
+        && !msg.deleted
+        && umur < BATAS_HAPUS_SEMUA
+        && ui.button("Hapus untuk semua orang").clicked()
+    {
+        aksi = Some(AksiPesan::HapusUntukSemua(msg.clone()));
+    }
+    aksi
+}
+
+/// Pil reaksi yang menempel di bawah gelembung.
+fn gambar_reaksi(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    names: &NameBook,
+    msg: &ChatMessage,
+    gelembung: egui::Rect,
+) {
+    let (emoji, total) = crate::model::ringkas_reaksi(&msg.reaksi);
+    let mut teks = emoji.concat();
+    if total > 1 {
+        teks.push_str(&format!(" {total}"));
+    }
+    let galley = ui.painter().layout_job(theme::job_teks(
+        &teks,
+        theme::font(13.0),
+        pal.text_secondary,
+        f32::INFINITY,
+    ));
+    let ukuran = galley.size() + vec2(14.0, 6.0);
+    let x = if msg.from_me {
+        gelembung.right() - 10.0 - ukuran.x
+    } else {
+        gelembung.left() + 10.0
+    };
+    let pil = egui::Rect::from_min_size(pos2(x, gelembung.bottom() - 5.0), ukuran);
+    // Ruang di bawah gelembung supaya pil tidak menimpa pesan berikutnya.
+    ui.add_space(ukuran.y - 3.0);
+    let p = ui.painter();
+    p.rect_filled(pil.expand(1.5), 12, pal.chat_bg);
+    p.rect_filled(pil, 11, warna_gelembung(pal, msg));
+    p.galley(pil.min + vec2(7.0, 3.0), galley, pal.text_secondary);
+    let siapa: Vec<String> = msg
+        .reaksi
+        .iter()
+        .map(|(e, s)| {
+            let nama = if s == SENDER_SAYA {
+                "Anda".to_owned()
+            } else {
+                display_title(s, ChatKind::Direct, names)
+            };
+            format!("{e}  {nama}")
+        })
+        .collect();
+    ui.interact(pil, ui.scope_id().with(("reaksi", &msg.id)), Sense::hover())
+        .on_hover_text(siapa.join("\n"));
 }
 
 /// Teks satu-dua baris yang dipotong "…" dan diukur tanpa menggambarnya.
@@ -159,7 +300,7 @@ fn bubble(
     awal: bool,
     offset: i32,
     maks_luar: f32,
-) {
+) -> egui::Rect {
     const PAD_X: f32 = 9.0;
     const CELAH: f32 = 10.0;
     let grup_masuk = kind == ChatKind::Group && !msg.from_me;
@@ -174,8 +315,7 @@ fn bubble(
         && m.jenis == JenisMedia::Stiker
         && msg.quote.is_none()
     {
-        bubble_stiker(ui, pal, mv, msg, m, kind, offset);
-        return;
+        return bubble_stiker(ui, pal, mv, msg, m, kind, offset);
     }
     // Lampiran bergambar (foto, video, GIF, lokasi) mengisi lebar gelembung.
     let bergambar = media.is_some_and(|m| {
@@ -453,6 +593,7 @@ fn bubble(
         ui.painter()
             .add(PathShape::convex_polygon(titik, warna_isi, Stroke::NONE));
     }
+    hasil.response.rect
 }
 
 /// Area gambar yang memotong tekstur agar menutupi `rect` (seperti
@@ -849,7 +990,7 @@ fn bubble_stiker(
     m: &InfoMedia,
     kind: ChatKind,
     offset: i32,
-) {
+) -> egui::Rect {
     const SISI: f32 = 160.0;
     let slot = mv.and_then(|v| v.slot(&msg.chat_id, &msg.id));
     if slot.is_none()
@@ -858,9 +999,11 @@ fn bubble_stiker(
         v.minta(&msg.chat_id, &msg.id, false);
     }
     let _ = kind;
+    let mut kotak_stiker = egui::Rect::NOTHING;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(SISI, SISI), Sense::click());
+        kotak_stiker = rect;
         let tekstur = match slot {
             Some(MediaSlot::Gambar { tekstur, .. }) => Some(tekstur.clone()),
             _ => mv.and_then(|v| v.thumb(ui.ctx(), &msg.chat_id, &msg.id, m.thumb.as_deref())),
@@ -936,6 +1079,7 @@ fn bubble_stiker(
             );
         }
     });
+    kotak_stiker
 }
 
 /// Blok kutipan balasan di atas teks: batang berwarna di kiri, nama, dan isi.

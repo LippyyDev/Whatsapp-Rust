@@ -16,12 +16,14 @@ use eframe::egui::{
 use crate::avatar::{self, AvatarSlot, AvatarView};
 use crate::backend::Backend;
 use crate::chatview;
+use crate::chatview::AksiPesan;
 use crate::diag;
+use crate::events::TargetPesan;
 use crate::events::{BackendEvent, Command};
 use crate::format;
 use crate::icons;
 use crate::media::{HasilMedia, KunciMedia, MediaSlot, MediaView};
-use crate::model::{AksiChat, ChatKind, ChatSummary};
+use crate::model::{AksiChat, Balasan, ChatKind, ChatMessage, ChatSummary};
 use crate::qr::{QrModules, ZONA_TENANG};
 use crate::state::{AppState, ChatFilter, Effect, Phase};
 use crate::store::{SharedStore, lock_store};
@@ -63,6 +65,10 @@ pub struct ObrolanApp {
     media: HashMap<KunciMedia, MediaSlot>,
     /// Gambar kecil lampiran yang sudah didekode.
     thumbs: RefCell<HashMap<KunciMedia, Option<egui::TextureHandle>>>,
+    /// Pesan yang sedang dibalas (kutipan di atas kotak ketik).
+    balas: Option<ChatMessage>,
+    /// Pesan sendiri yang sedang diedit.
+    edit: Option<ChatMessage>,
 }
 
 impl ObrolanApp {
@@ -88,6 +94,8 @@ impl ObrolanApp {
             avatars: HashMap::new(),
             media: HashMap::new(),
             thumbs: RefCell::new(HashMap::new()),
+            balas: None,
+            edit: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -319,12 +327,50 @@ impl ObrolanApp {
                 return;
             }
         };
+        if self.state.open.as_ref().is_none_or(|o| o.id != chat.id) {
+            self.balas = None;
+            if self.edit.take().is_some() {
+                self.input.clear();
+            }
+        }
         // Tekstur lampiran chat lain dilepas supaya memori tidak menumpuk.
         self.media.retain(|(c, _), _| *c == chat.id);
         self.thumbs.get_mut().retain(|(c, _), _| *c == chat.id);
         let efek = self.state.open_chat(chat.id.clone(), chat.kind, messages);
         self.run_effects(vec![efek]);
         self.jump_to_bottom = true;
+    }
+
+    /// Menjalankan pilihan dari menu sebuah pesan.
+    pub fn jalankan_aksi_pesan(&mut self, ctx: &egui::Context, aksi: AksiPesan) {
+        match aksi {
+            AksiPesan::Balas(m) => {
+                self.edit = None;
+                self.balas = Some(m);
+                ctx.memory_mut(|mem| mem.request_focus(id_kotak_pesan()));
+            }
+            AksiPesan::Salin(teks) => ctx.copy_text(teks),
+            AksiPesan::Edit(m) => {
+                self.balas = None;
+                self.input = m.text.clone();
+                self.edit = Some(m);
+                ctx.memory_mut(|mem| mem.request_focus(id_kotak_pesan()));
+            }
+            AksiPesan::Reaksi(m, emoji) => self.command(Command::Reaksi {
+                target: TargetPesan::dari(&m),
+                emoji,
+            }),
+            AksiPesan::HapusUntukSaya(m) => self.command(Command::HapusPesan {
+                target: TargetPesan::dari(&m),
+                untuk_semua: false,
+                ts: m.timestamp,
+            }),
+            AksiPesan::HapusUntukSemua(m) => self.command(Command::HapusPesan {
+                target: TargetPesan::dari(&m),
+                untuk_semua: true,
+                ts: m.timestamp,
+            }),
+        }
     }
 
     fn send_input(&mut self) {
@@ -336,7 +382,26 @@ impl ObrolanApp {
             return;
         }
         let chat_id = open.id.clone();
-        self.command(Command::SendText { chat_id, text });
+        if let Some(m) = self.edit.take() {
+            if text != m.text {
+                self.command(Command::EditPesan {
+                    target: TargetPesan::dari(&m),
+                    text,
+                });
+            }
+            self.input.clear();
+            return;
+        }
+        let balasan = self.balas.take().map(|m| Balasan {
+            text: m.preview(),
+            msg_id: m.id,
+            sender: m.sender,
+        });
+        self.command(Command::SendText {
+            chat_id,
+            text,
+            balasan,
+        });
         self.input.clear();
         self.jump_to_bottom = true;
     }
@@ -366,6 +431,7 @@ impl ObrolanApp {
         let media = std::mem::take(&mut self.media);
         let thumbs = std::mem::take(&mut self.thumbs);
         let minta_media = RefCell::new(Vec::new());
+        let aksi_pesan = RefCell::new(None);
         {
             let media_view = MediaView {
                 slots: &media,
@@ -376,6 +442,7 @@ impl ObrolanApp {
                 slots: &avatars,
                 minta: &minta,
                 media: Some(&media_view),
+                aksi: Some(&aksi_pesan),
             };
             if self.state.paired {
                 self.main_screen(ui, &pal, &view);
@@ -384,6 +451,9 @@ impl ObrolanApp {
             }
         }
         self.avatars = avatars;
+        if let Some(aksi) = aksi_pesan.into_inner() {
+            self.jalankan_aksi_pesan(ui.ctx(), aksi);
+        }
         self.media = media;
         self.thumbs = thumbs;
         for (chat_id, msg_id, buka) in minta_media.into_inner() {
@@ -1160,7 +1230,8 @@ impl ObrolanApp {
                     .color(pal.danger),
             );
         }
-        let id = egui::Id::unique(("kotak", "pesan"));
+        let id = id_kotak_pesan();
+        self.bilah_balas_edit(ui, pal);
         let fokus = ui.memory(|m| m.has_focus(id));
         let shift = ui.input(|i| i.modifiers.shift);
         // Enter mengirim; Shift+Enter membuat baris baru. Tombol dimakan sebelum
@@ -1229,6 +1300,73 @@ impl ObrolanApp {
         if kirim || (enter && bisa_kirim) {
             self.send_input();
             ui.memory_mut(|m| m.request_focus(id));
+        }
+    }
+
+    /// Kutipan pesan yang dibalas, atau penanda "Edit pesan", di atas kotak ketik.
+    fn bilah_balas_edit(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let (judul, isi, warna) = match (&self.balas, &self.edit) {
+            (Some(m), _) => {
+                let nama = if m.from_me {
+                    "Anda".to_owned()
+                } else {
+                    crate::model::display_sender(m, &self.state.names)
+                };
+                (nama, m.preview(), theme::sender_color(&m.sender, pal.dark))
+            }
+            (None, Some(m)) => ("Edit pesan".to_owned(), m.text.clone(), pal.accent),
+            (None, None) => return,
+        };
+        let mut tutup = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Frame::new()
+            .fill(pal.input_bg)
+            .corner_radius(8)
+            .inner_margin(Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (garis, _) = ui.allocate_exact_size(vec2(4.0, 36.0), Sense::hover());
+                    ui.painter().rect_filled(garis, 2.0, warna);
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 40.0).max(60.0));
+                        ui.label(
+                            RichText::new(judul)
+                                .font(theme::font_semibold(13.0))
+                                .color(warna),
+                        );
+                        ui.add(
+                            egui::Label::new(theme::job_teks(
+                                &crate::model::preview_text(&isi, false),
+                                theme::font(13.0),
+                                pal.text_secondary,
+                                f32::INFINITY,
+                            ))
+                            .truncate(),
+                        );
+                    });
+                    if icon_button(ui, pal, 30.0, |p, c| {
+                        let s = 6.0;
+                        p.line_segment(
+                            [c + vec2(-s, -s), c + vec2(s, s)],
+                            (1.6, pal.text_secondary),
+                        );
+                        p.line_segment(
+                            [c + vec2(-s, s), c + vec2(s, -s)],
+                            (1.6, pal.text_secondary),
+                        );
+                    })
+                    .on_hover_text("Batal (Esc)")
+                    .clicked()
+                    {
+                        tutup = true;
+                    }
+                });
+            });
+        ui.add_space(4.0);
+        if tutup {
+            if self.edit.take().is_some() {
+                self.input.clear();
+            }
+            self.balas = None;
         }
     }
 
@@ -1629,6 +1767,11 @@ fn menu_chat(ui: &mut egui::Ui, chat: &ChatSummary, sekarang: i64) -> Option<Aks
         aksi = Some(AksiChat::TandaiDibaca(false));
     }
     aksi
+}
+
+/// ID kotak ketik pesan (untuk fokus dari menu balas/edit).
+fn id_kotak_pesan() -> egui::Id {
+    egui::Id::unique(("kotak", "pesan"))
 }
 
 /// Membuka folder di pengelola berkas sistem (Explorer di Windows).

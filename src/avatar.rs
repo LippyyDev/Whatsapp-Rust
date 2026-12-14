@@ -155,6 +155,8 @@ pub struct AvatarView<'a> {
     pub minta: &'a RefCell<Vec<(String, bool)>>,
     /// Lampiran pesan (foto, stiker, ...). `None` di tampilan tanpa lampiran.
     pub media: Option<&'a crate::media::MediaView<'a>>,
+    /// Aksi yang dipilih dari menu sebuah pesan pada frame ini.
+    pub aksi: Option<&'a RefCell<Option<crate::chatview::AksiPesan>>>,
 }
 
 impl AvatarView<'_> {
@@ -320,6 +322,7 @@ mod tests {
                 slots: &slots,
                 minta: &minta,
                 media: None,
+                aksi: None,
             };
             tampilan.gambar(
                 ui,
@@ -364,6 +367,7 @@ mod tests {
                 slots: &slots,
                 minta: &minta,
                 media: None,
+                aksi: None,
             };
             tampilan.gambar(
                 ui,

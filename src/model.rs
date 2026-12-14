@@ -116,6 +116,34 @@ pub struct ChatMessage {
     pub deleted: bool,
     /// Lampiran (foto, stiker, video, dokumen, dll). `text` berisi keterangannya.
     pub media: Option<Box<InfoMedia>>,
+    /// Reaksi emoji: (emoji, siapa). Siapa = JID atau [`SENDER_SAYA`].
+    pub reaksi: Vec<(String, String)>,
+}
+
+/// Ringkasan reaksi untuk ditampilkan: emoji berbeda (paling banyak 3,
+/// urut terbanyak) dan jumlah total.
+pub fn ringkas_reaksi(reaksi: &[(String, String)]) -> (Vec<String>, usize) {
+    let mut hitung: Vec<(String, usize)> = Vec::new();
+    for (emoji, _) in reaksi {
+        match hitung.iter_mut().find(|(e, _)| e == emoji) {
+            Some((_, n)) => *n += 1,
+            None => hitung.push((emoji.clone(), 1)),
+        }
+    }
+    hitung.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    (
+        hitung.into_iter().take(3).map(|(e, _)| e).collect(),
+        reaksi.len(),
+    )
+}
+
+/// Balasan yang sedang dibuat: pesan yang dikutip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Balasan {
+    pub msg_id: String,
+    /// Pengirim pesan yang dikutip (JID atau [`SENDER_SAYA`]).
+    pub sender: String,
+    pub text: String,
 }
 
 /// Jenis lampiran pesan. Kodenya disimpan di database; jangan diubah urutannya.
@@ -796,6 +824,23 @@ mod tests {
                 nama_profil: Some("~Andi".into()),
             }
         );
+    }
+
+    #[test]
+    fn ringkasan_reaksi_urut_terbanyak() {
+        let r = |e: &str, s: &str| (e.to_owned(), s.to_owned());
+        let daftar = vec![
+            r("👍", "a"),
+            r("❤️", "b"),
+            r("❤️", "c"),
+            r("😂", "d"),
+            r("😮", "e"),
+        ];
+        let (emoji, total) = ringkas_reaksi(&daftar);
+        assert_eq!(emoji[0], "❤️");
+        assert_eq!(emoji.len(), 3);
+        assert_eq!(total, 5);
+        assert_eq!(ringkas_reaksi(&[]), (Vec::new(), 0));
     }
 
     #[test]

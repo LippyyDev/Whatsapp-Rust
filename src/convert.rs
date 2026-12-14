@@ -441,6 +441,49 @@ pub enum Aksi {
         from_me: bool,
         text: String,
     },
+    /// Reaksi emoji pada pesan lain; emoji kosong berarti dicabut.
+    Reaksi {
+        chat_id: ChatId,
+        target_id: String,
+        reactor: String,
+        emoji: String,
+        ts: i64,
+    },
+}
+
+/// Reaksi emoji pada pesan lain.
+fn aksi_reaksi(m: &InboundMessage) -> Option<Aksi> {
+    let reaksi = m.message.get_base_message().reaction_message.as_option()?;
+    let target_id = reaksi
+        .key
+        .as_option()?
+        .id
+        .clone()
+        .filter(|id| !id.is_empty())?;
+    let src = &m.info.source;
+    if m.info.is_status_stanza {
+        return None;
+    }
+    let chat_id = chat_id_of(&MessageSourceRef {
+        chat: &src.chat,
+        is_group: src.is_group,
+        is_from_me: src.is_from_me,
+        sender_alt: src.sender_alt.as_ref(),
+        recipient_alt: src.recipient_alt.as_ref(),
+    });
+    ChatKind::from_jid(&chat_id)?;
+    let reactor = if src.is_from_me {
+        SENDER_SAYA.to_owned()
+    } else {
+        src.sender.to_non_ad_string()
+    };
+    Some(Aksi::Reaksi {
+        chat_id,
+        target_id,
+        reactor,
+        emoji: reaksi.text.clone().unwrap_or_default(),
+        ts: m.info.timestamp.as_secs(),
+    })
 }
 
 /// Pesan protokol yang mengubah pesan lain (hapus atau edit).
@@ -470,6 +513,9 @@ fn aksi_protokol(m: &InboundMessage) -> Option<Aksi> {
 /// bukan sesuatu yang kita tampilkan (status, kanal, siaran, reaksi, dll).
 pub fn inbound_aksi(m: &InboundMessage, own: &[String]) -> Option<Aksi> {
     if let Some(aksi) = aksi_protokol(m) {
+        return Some(aksi);
+    }
+    if let Some(aksi) = aksi_reaksi(m) {
         return Some(aksi);
     }
     inbound_to_new(m, own).map(|i| Aksi::Baru(Box::new(i)))
@@ -740,6 +786,34 @@ mod tests {
             .message(Arc::new(message))
             .info(Arc::new(info))
             .build()
+    }
+
+    #[test]
+    fn reaksi_masuk_menjadi_aksi_reaksi() {
+        let mut m = wa::Message::default();
+        let mut r = wa::message::ReactionMessage::default();
+        let mut key = wa::MessageKey::default();
+        key.id = Some("TARGET1".into());
+        r.key = MessageField::some(key);
+        r.text = Some("❤️".into());
+        m.reaction_message = MessageField::some(r);
+        let masuk = masuk_dm(Jid::pn("62811"), "R1", 1700, "Budi", m);
+        match inbound_aksi(&masuk, &[]) {
+            Some(Aksi::Reaksi {
+                chat_id,
+                target_id,
+                reactor,
+                emoji,
+                ts,
+            }) => {
+                assert_eq!(chat_id, "62811@s.whatsapp.net");
+                assert_eq!(target_id, "TARGET1");
+                assert_eq!(reactor, "62811@s.whatsapp.net");
+                assert_eq!(emoji, "❤️");
+                assert_eq!(ts, 1700);
+            }
+            lain => panic!("bukan reaksi: {lain:?}"),
+        }
     }
 
     #[test]
