@@ -1,0 +1,120 @@
+name: Windows
+
+# Membuktikan bahwa aplikasi (dan pustaka whatsapp-rust yang dipakainya) bisa
+# dibangun dan diuji di Windows, lalu mengunggah .exe sebagai artifact.
+# CI ini tidak menyambung ke WhatsApp dan tidak membuka jendela.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    # Untuk pull request dari branch di repo ini, hasil sudah ada dari event push;
+    # lewati agar tidak membangun dua kali. Pull request dari fork tetap berjalan.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pasang Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Versi toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Uji (cargo test)
+        run: cargo test --locked --all-targets
+
+      - name: Bangun rilis (cargo build --release)
+        run: cargo build --release --locked
+
+      - name: Periksa .exe bisa dimulai (tanpa jendela, tanpa jaringan)
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path target\release\rustwa.exe
+          $proses = Start-Process -FilePath $exe -ArgumentList '--versi' -Wait -PassThru
+          if ($proses.ExitCode -ne 0) { throw "rustwa.exe keluar dengan kode $($proses.ExitCode)" }
+          $ukuran = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          "rustwa.exe berjalan. Ukuran: $ukuran MB"
+
+      - name: Unggah rustwa.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustwa-windows-x64
+          path: target/release/rustwa.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Pasang NSIS (pembuat installer)
+        run: choco install nsis --no-progress -y
+
+      - name: Bangun installer
+        shell: pwsh
+        run: |
+          $versi = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          $exe = (Resolve-Path target\release\rustwa.exe).Path
+          $keluar = Join-Path (Get-Location).Path "RustWA-Setup-$versi.exe"
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          & $makensis /V2 "/DVERSION=$versi" "/DEXE_PATH=$exe" "/DOUT_FILE=$keluar" installer\rustwa.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis gagal dengan kode $LASTEXITCODE" }
+          "Installer: $keluar ($([math]::Round((Get-Item $keluar).Length / 1MB, 1)) MB)"
+
+      - name: Uji pasang dan copot installer secara senyap
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem RustWA-Setup-*.exe | Select-Object -First 1).FullName
+          $tujuan = Join-Path $env:RUNNER_TEMP 'uji-rustwa'
+          $dataDir = Join-Path $env:APPDATA 'RustWA'
+          New-Item -ItemType Directory -Force $dataDir | Out-Null
+          Set-Content -Path (Join-Path $dataDir 'riwayat.db') -Value 'data uji'
+
+          # Pasang (parameter /D harus yang terakhir dan tanpa tanda kutip).
+          $p = Start-Process -FilePath $setup -ArgumentList "/S /D=$tujuan" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer keluar dengan kode $($p.ExitCode)" }
+          foreach ($f in 'rustwa.exe', 'Uninstall.exe') {
+            if (-not (Test-Path (Join-Path $tujuan $f))) { throw "tidak terpasang: $f" }
+          }
+          $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RustWA.lnk'
+          if (-not (Test-Path $menu)) { throw 'pintasan menu Start tidak dibuat' }
+          if (-not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustWA')) { throw 'entri Apps & features tidak dibuat' }
+          $v = Start-Process -FilePath (Join-Path $tujuan 'rustwa.exe') -ArgumentList '--versi' -Wait -PassThru
+          if ($v.ExitCode -ne 0) { throw 'rustwa.exe hasil pasang tidak bisa dimulai' }
+          'Pasang senyap: OK'
+
+          # Copot. "_?=" membuat uninstaller berjalan di tempat dan ditunggu.
+          $u = Start-Process -FilePath (Join-Path $tujuan 'Uninstall.exe') -ArgumentList "/S _?=$tujuan" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstaller keluar dengan kode $($u.ExitCode)" }
+          if (Test-Path (Join-Path $tujuan 'rustwa.exe')) { throw 'rustwa.exe masih ada setelah dicopot' }
+          if (Test-Path $menu) { throw 'pintasan menu Start masih ada setelah dicopot' }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustWA') { throw 'entri Apps & features masih ada' }
+          # Pencopotan senyap tidak boleh menghapus data pengguna.
+          if (-not (Test-Path (Join-Path $dataDir 'riwayat.db'))) { throw 'data pengguna terhapus oleh pencopotan senyap' }
+          Remove-Item -Recurse -Force $dataDir, $tujuan
+          'Copot senyap: OK (data pengguna dipertahankan)'
+
+      - name: Unggah installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustwa-installer-windows-x64
+          path: RustWA-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,59 @@
+[package]
+name = "rustwa"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "RustWA: klien WhatsApp Desktop tidak resmi untuk Windows, ditulis dalam Rust (egui)"
+authors = ["LippyyDev"]
+repository = "https://github.com/LippyyDev/Whatsapp-Rust"
+readme = "README.md"
+keywords = ["whatsapp", "egui", "desktop", "chat", "windows"]
+categories = ["gui"]
+publish = false
+build = "build.rs"
+
+[dependencies]
+whatsapp-rust = "0.8"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+eframe = { version = "0.38", default-features = false, features = [
+    "default_fonts",
+    "wgpu",
+    "clipboard",
+    "links",
+    "system_fonts",
+    "wayland",
+    "x11",
+] }
+# Fitur `color_fonts` membuat egui menggambar emoji berwarna (COLR/CBDT/sbix)
+# dari font emoji sistem, bukan siluet hitam-putih.
+epaint = { version = "0.38", default-features = false, features = ["color_fonts"] }
+# Dialog pilih berkas bawaan sistem (kirim foto, video, dokumen).
+rfd = "0.18"
+qrcode = { version = "0.15", default-features = false }
+# Hanya dekoder yang dibutuhkan (foto profil JPEG, gambar PNG/WebP); tanpa pengkode.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# Versi 0.43 dipilih karena memakai libsqlite3-sys 0.40, sama dengan whatsapp-rust 0.8.
+# Cargo hanya mengizinkan satu salinan SQLite di dalam satu program.
+rusqlite = { version = "0.43", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "7"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+
+[target.'cfg(windows)'.dependencies]
+# Untuk mewarnai bilah judul jendela sesuai tema (DwmSetWindowAttribute).
+raw-window-handle = "0.6"
+# Notifikasi Windows (toast) untuk pesan baru, dan pendaftaran nama/ikon
+# notifikasi di registri pengguna (tanpa hak admin).
+notify-rust = { version = "4.19", default-features = false }
+winreg = "0.56"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

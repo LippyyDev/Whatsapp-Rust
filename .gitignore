@@ -8,3 +8,5 @@
 *.sqlite*
 /data/
 .env
+
+RustWA-Setup-*.exe
