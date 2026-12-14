@@ -554,7 +554,8 @@ fn status_masuk(m: &InboundMessage) -> Option<Inbound> {
                 ..Default::default()
             },
             kind: ChatKind::Direct,
-            read: true,
+            // Belum dilihat; ditandai saat dibuka di tab Status.
+            read: from_me,
             media_proto: isi.proto,
         },
         name: sender_name.map(|name| NameOffer {
@@ -695,7 +696,7 @@ pub fn import_history(sync: &wa::HistorySync, own: &[String]) -> HistoryImport {
                 ..Default::default()
             },
             kind: ChatKind::Direct,
-            read: true,
+            read: from_me,
             media_proto: isi.proto,
         });
     }
@@ -1114,12 +1115,12 @@ mod tests {
             .message(Arc::new(teks("status")))
             .info(Arc::new(status))
             .build();
-        // Pembaruan status masuk ke "chat" status@broadcast, sudah dibaca.
+        // Pembaruan status masuk ke "chat" status@broadcast, belum dilihat.
         let hasil = inbound_to_new(&m, &[]).unwrap();
         assert_eq!(hasil.new.message.chat_id, STATUS_JID);
         assert_eq!(hasil.new.message.sender, "62811@s.whatsapp.net");
         assert_eq!(hasil.new.message.text, "status");
-        assert!(hasil.new.read);
+        assert!(!hasil.new.read);
         assert_eq!(hasil.name.unwrap().name, "Budi");
 
         let kanal = masuk_dm(Jid::newsletter("123"), "N1", 1, "", teks("berita"));

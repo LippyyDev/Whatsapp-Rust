@@ -86,6 +86,8 @@ pub struct ObrolanApp {
     /// Pembaruan status tersimpan (disaring 24 jam saat ditampilkan).
     status: Vec<ChatMessage>,
     komunitas: Vec<(String, Vec<String>)>,
+    /// ID pembaruan status yang sudah dilihat.
+    status_dilihat: HashSet<String>,
     /// Status yang sedang dilihat: (pengirim, indeks).
     status_dibuka: Option<(String, usize)>,
     saluran_dibuka: Option<String>,
@@ -166,6 +168,7 @@ impl ObrolanApp {
             status: Vec::new(),
             komunitas: Vec::new(),
             status_dibuka: None,
+            status_dilihat: HashSet::new(),
             saluran_dibuka: None,
             saluran_diminta: false,
             status_mulai: None,
@@ -1504,6 +1507,7 @@ impl ObrolanApp {
                     &self.state.names,
                     &kelompok,
                     self.status_dibuka.as_ref().map(|(s, _)| s.as_str()),
+                    &self.status_dilihat,
                 )
             }
             Tab::Saluran => bagian::daftar_saluran(
@@ -1568,6 +1572,12 @@ impl ObrolanApp {
                         let kunci = (self.status_dibuka.clone().map(|(s, _)| s), i);
                         if self.status_mulai.as_ref().is_none_or(|(k, _)| *k != kunci) {
                             self.status_mulai = Some((kunci, Instant::now()));
+                        }
+                        // Tandai dilihat (sekali per pembaruan).
+                        let id = daftar[i].id.clone();
+                        if !self.status_dilihat.contains(&id) {
+                            let _ = lock_store(&self.store).tandai_status_dilihat(&id);
+                            self.status_dilihat.insert(id);
                         }
                         let video = daftar[i]
                             .media
@@ -1753,6 +1763,7 @@ impl ObrolanApp {
                 self.status = store
                     .load_messages(crate::model::STATUS_JID, 500)
                     .unwrap_or_default();
+                self.status_dilihat = store.status_dilihat().unwrap_or_default();
             }
             Tab::Komunitas => self.komunitas = store.load_komunitas().unwrap_or_default(),
             Tab::Saluran | Tab::Chat | Tab::Pengaturan => {}

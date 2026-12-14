@@ -718,6 +718,24 @@ impl Store {
         Ok(())
     }
 
+    /// ID pembaruan status yang sudah dilihat.
+    pub fn status_dilihat(&self) -> StoreResult<std::collections::HashSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT msg_id FROM messages WHERE chat_id = 'status@broadcast' AND is_read = 1",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Menandai satu pembaruan status sudah dilihat.
+    pub fn tandai_status_dilihat(&self, msg_id: &str) -> StoreResult<()> {
+        self.conn.execute(
+            "UPDATE messages SET is_read = 1 WHERE chat_id = 'status@broadcast' AND msg_id = ?1",
+            params![msg_id],
+        )?;
+        Ok(())
+    }
+
     /// Menandai/mencabut bintang sebuah pesan. `true` bila berubah.
     pub fn set_bintang(&self, chat_id: &str, msg_id: &str, ya: bool) -> StoreResult<bool> {
         let n = self.conn.execute(

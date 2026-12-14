@@ -316,6 +316,7 @@ pub fn daftar_status(
     names: &NameBook,
     kelompok: &[(String, Vec<ChatMessage>)],
     dibuka: Option<&str>,
+    dilihat: &std::collections::HashSet<String>,
 ) -> Option<AksiBagian> {
     let mut aksi = None;
     judul_tab(ui, pal, "Status");
@@ -333,8 +334,30 @@ pub fn daftar_status(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.label(RichText::new("   TERBARU").size(12.5).color(pal.accent));
-            for (pengirim, daftar) in kelompok {
+            // Seperti WhatsApp: yang punya pembaruan belum dilihat di atas.
+            let semua_dilihat =
+                |d: &Vec<ChatMessage>| d.iter().all(|m| m.from_me || dilihat.contains(&m.id));
+            let mut urut: Vec<&(String, Vec<ChatMessage>)> = kelompok.iter().collect();
+            urut.sort_by_key(|(p, d)| (p != SENDER_SAYA, semua_dilihat(d)));
+            let mut bagian_sebelumnya: Option<bool> = None;
+            for (pengirim, daftar) in urut {
+                let sudah = semua_dilihat(daftar) && pengirim != SENDER_SAYA;
+                if pengirim != SENDER_SAYA && bagian_sebelumnya != Some(sudah) {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.label(
+                            RichText::new(if sudah { "SUDAH DILIHAT" } else { "TERBARU" })
+                                .size(12.5)
+                                .color(if sudah {
+                                    pal.text_secondary
+                                } else {
+                                    pal.accent
+                                }),
+                        );
+                    });
+                    bagian_sebelumnya = Some(sudah);
+                }
                 let nama = if pengirim == SENDER_SAYA {
                     "Status saya".to_owned()
                 } else {
@@ -370,7 +393,11 @@ pub fn daftar_status(
                     c,
                     RADIUS_AVATAR + 3.5,
                     daftar.len(),
-                    pal.accent,
+                    if sudah {
+                        pal.text_secondary.gamma_multiply(0.6)
+                    } else {
+                        pal.accent
+                    },
                 );
                 if resp.clicked() {
                     aksi = Some(AksiBagian::BukaStatus(pengirim.clone()));
