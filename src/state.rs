@@ -84,6 +84,8 @@ pub struct AppState {
     pub saluran: Option<Vec<crate::model::Saluran>>,
     /// Kiriman terakhir per saluran.
     pub pesan_saluran: std::collections::HashMap<String, Vec<crate::model::PesanSaluran>>,
+    /// Siapa yang sedang mengetik per chat: (siapa, aktivitas, sampai detik).
+    pub mengetik: std::collections::HashMap<String, (String, u8, i64)>,
     /// Profil sendiri (setelah dimuat dari server).
     pub profil: Option<crate::pengaturan::ProfilSaya>,
     /// Pengaturan privasi akun (setelah dimuat dari server).
@@ -114,6 +116,7 @@ impl AppState {
             bagian_berubah: false,
             saluran: None,
             pesan_saluran: std::collections::HashMap::new(),
+            mengetik: std::collections::HashMap::new(),
             profil: None,
             privasi: Vec::new(),
         }
@@ -214,6 +217,31 @@ impl AppState {
             .count()
     }
 
+    /// Teks "sedang mengetik…" untuk sebuah chat, bila masih berlaku.
+    pub fn teks_mengetik(&self, chat_id: &str, grup: bool) -> Option<String> {
+        let (siapa, aktivitas, sampai) = self.mengetik.get(chat_id)?;
+        if *sampai < crate::format::now_secs() {
+            return None;
+        }
+        let kerja = if *aktivitas == 2 {
+            "sedang merekam audio…"
+        } else {
+            "sedang mengetik…"
+        };
+        Some(if grup {
+            let msg = crate::model::ChatMessage {
+                sender: siapa.clone(),
+                ..Default::default()
+            };
+            format!(
+                "{} {kerja}",
+                crate::model::display_sender(&msg, &self.names)
+            )
+        } else {
+            kerja.to_owned()
+        })
+    }
+
     /// Chat yang diarsipkan (untuk baris "Diarsipkan" dan tampilan arsip).
     pub fn chat_arsip(&self) -> impl Iterator<Item = &ChatSummary> {
         self.chats.iter().filter(|c| c.pengaturan.diarsipkan)
@@ -308,6 +336,18 @@ impl AppState {
             }
             BackendEvent::PanggilanBerubah => self.bagian_berubah = true,
             BackendEvent::Profil(p) => self.profil = Some(p),
+            BackendEvent::Mengetik {
+                chat_id,
+                siapa,
+                aktivitas,
+            } => {
+                if aktivitas == 0 {
+                    self.mengetik.remove(&chat_id);
+                } else {
+                    let sampai = crate::format::now_secs() + 8;
+                    self.mengetik.insert(chat_id, (siapa, aktivitas, sampai));
+                }
+            }
             BackendEvent::Privasi(p) => self.privasi = p,
             BackendEvent::DaftarSaluran(daftar) => self.saluran = Some(daftar),
             BackendEvent::InfoSaluran(info) => {

@@ -504,6 +504,26 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             }
         }
         Event::Receipt(receipt) => proses_receipt(&shared, receipt).await,
+        Event::ChatPresence(u) => {
+            use whatsapp_rust::wacore::types::presence::ChatActivity;
+            let aktivitas = match u.state {
+                ChatActivity::Typing => 1,
+                ChatActivity::RecordingAudio => 2,
+                _ => 0,
+            };
+            let chat = u.source.chat.to_non_ad_string();
+            let siapa = u.source.sender.to_non_ad_string();
+            let chat_id = db(&shared.store, move |s| s.chat_kanonik(&chat))
+                .await
+                .unwrap_or_default();
+            if !chat_id.is_empty() {
+                emit.emit(BackendEvent::Mengetik {
+                    chat_id,
+                    siapa,
+                    aktivitas,
+                });
+            }
+        }
         Event::IncomingCall(c) => {
             use whatsapp_rust::wacore::types::call::CallAction;
             let call_id = c.action.call_id().to_owned();
@@ -775,6 +795,7 @@ async fn after_fatal(
             },
             Command::SendText { .. }
             | Command::KirimBerkas { .. }
+            | Command::Mengetik { .. }
             | Command::MuatPengaturan
             | Command::SetNama(_)
             | Command::SetInfo(_)
@@ -1533,6 +1554,21 @@ async fn run_session(
                 }
                 Some(Command::SendText { chat_id, text, balasan }) => {
                     queue_send(&client, &shared, &mut sends, chat_id, text, balasan).await;
+                }
+                Some(Command::Mengetik { chat_id, aktif }) => {
+                    if *shared.online.borrow()
+                        && let Ok(jid) = chat_id.parse::<Jid>()
+                    {
+                        let c = client.clone();
+                        sends.spawn(async move {
+                            let cs = c.chatstate();
+                            let _ = if aktif {
+                                cs.send_composing(&jid).await
+                            } else {
+                                cs.send_paused(&jid).await
+                            };
+                        });
+                    }
                 }
                 Some(Command::MuatPengaturan) => {
                     sends.spawn(muat_pengaturan(client.clone(), shared.clone()));

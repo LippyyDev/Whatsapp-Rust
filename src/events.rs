@@ -12,6 +12,11 @@ pub enum Command {
         /// Pesan yang dibalas (dikutip), bila ada.
         balasan: Option<crate::model::Balasan>,
     },
+    /// Kabari lawan bicara bahwa kita sedang/berhenti mengetik.
+    Mengetik {
+        chat_id: ChatId,
+        aktif: bool,
+    },
     /// Muat profil sendiri dan pengaturan privasi dari server.
     MuatPengaturan,
     SetNama(String),
@@ -133,6 +138,12 @@ impl TargetPesan {
 /// Kabar dari backend ke UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
+    /// Seseorang sedang mengetik (1), merekam suara (2), atau berhenti (0).
+    Mengetik {
+        chat_id: ChatId,
+        siapa: String,
+        aktivitas: u8,
+    },
     /// Profil sendiri.
     Profil(crate::pengaturan::ProfilSaya),
     /// Pengaturan privasi akun.

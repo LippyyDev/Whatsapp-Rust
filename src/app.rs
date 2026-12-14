@@ -107,6 +107,8 @@ pub struct ObrolanApp {
     profil_isian: Option<crate::pengaturan::ProfilSaya>,
     ukuran_media: Option<u64>,
     pilih_foto_profil: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    /// Terakhir kali "sedang mengetik" dikirim: (chat, waktu).
+    mengetik_terkirim: Option<(String, Instant)>,
     /// Jumlah chat belum dibaca yang terakhir ditulis di judul jendela.
     judul_belum_dibaca: Option<usize>,
     /// Hasil dialog pilih berkas yang sedang terbuka.
@@ -174,6 +176,7 @@ impl ObrolanApp {
             status_mulai: None,
             pilih_berkas: None,
             judul_belum_dibaca: None,
+            mengetik_terkirim: None,
             dialog_kirim: None,
             lokal: Default::default(),
             tema_diterapkan: None,
@@ -473,6 +476,36 @@ impl ObrolanApp {
         );
         crate::notifikasi::tampilkan(judul, isi);
         *notif += 1;
+    }
+
+    /// Mengirim "sedang mengetik" paling sering tiap 4 detik selama kotak ketik
+    /// berisi, dan "berhenti" sekali saat kosong lagi.
+    fn kabari_mengetik(&mut self) {
+        let Some(open) = &self.state.open else {
+            return;
+        };
+        let ada = !self.input.trim().is_empty();
+        let sekarang = Instant::now();
+        match (&self.mengetik_terkirim, ada) {
+            (Some((chat, t)), true)
+                if *chat == open.id && sekarang.duration_since(*t) < Duration::from_secs(4) => {}
+            (_, true) => {
+                self.mengetik_terkirim = Some((open.id.clone(), sekarang));
+                self.command(Command::Mengetik {
+                    chat_id: open.id.clone(),
+                    aktif: true,
+                });
+            }
+            (Some((chat, _)), false) => {
+                let chat_id = chat.clone();
+                self.mengetik_terkirim = None;
+                self.command(Command::Mengetik {
+                    chat_id,
+                    aktif: false,
+                });
+            }
+            (None, false) => {}
+        }
     }
 
     fn command(&self, command: Command) {
@@ -2091,6 +2124,9 @@ impl ObrolanApp {
                         &judul,
                         &waktu,
                         terpilih,
+                        self.state
+                            .teks_mengetik(&chat.id, chat.kind == ChatKind::Group)
+                            .as_deref(),
                     );
                     if resp.clicked() {
                         dipilih = Some(chat.clone());
@@ -2190,7 +2226,11 @@ impl ObrolanApp {
             return;
         };
         let judul = self.state.title_of(&open.id, open.kind);
+        let mengetik = self
+            .state
+            .teks_mengetik(&open.id, open.kind == ChatKind::Group);
         let anak = match open.kind {
+            _ if mengetik.is_some() => mengetik.clone(),
             ChatKind::Group => Some("Grup".to_owned()),
             // Nomor lengkap di bawah nama, juga untuk chat ber-LID yang
             // nomornya sudah diketahui.
@@ -2265,11 +2305,16 @@ impl ObrolanApp {
             pal.text,
         );
         if let Some(anak) = anak {
-            let g = satu_baris(ui, &anak, theme::font(13.0), pal.text_secondary, lebar);
+            let warna = if mengetik.is_some() {
+                pal.accent
+            } else {
+                pal.text_secondary
+            };
+            let g = satu_baris(ui, &anak, theme::font(13.0), warna, lebar);
             painter.galley(
                 pos2(x, rect.center().y + y_anak - g.size().y / 2.0),
                 g,
-                pal.text_secondary,
+                warna,
             );
         }
         painter.line_segment(
@@ -2509,6 +2554,7 @@ impl ObrolanApp {
                                         RichText::new("Ketik pesan").color(pal.text_secondary),
                                     ),
                             );
+                            self.kabari_mengetik();
                         });
                 });
 
@@ -2799,6 +2845,7 @@ fn chat_row(
     judul: &str,
     waktu: &str,
     terpilih: bool,
+    mengetik: Option<&str>,
 ) -> egui::Response {
     let lebar = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(lebar, TINGGI_BARIS_CHAT), Sense::click());
@@ -2894,17 +2941,22 @@ fn chat_row(
             pos2(kiri + 8.0, rect.top() + 48.0),
         );
     }
+    // "sedang mengetik…" menggantikan pratinjau, berwarna hijau.
+    let (pratinjau, warna_pratinjau, ruang_centang) = match mengetik {
+        Some(t) => (t.to_owned(), pal.accent, 0.0),
+        None => (pratinjau, pal.text_secondary, ruang_centang),
+    };
     let galley_pratinjau = satu_baris(
         ui,
         &pratinjau,
         theme::font(14.0),
-        pal.text_secondary,
+        warna_pratinjau,
         kanan - kiri - ruang_lencana - ruang_centang,
     );
     ui.painter().galley(
         pos2(kiri + ruang_centang, rect.top() + 39.0),
         galley_pratinjau,
-        pal.text_secondary,
+        warna_pratinjau,
     );
     if belum_dibaca {
         // Chat yang dibisukan memakai lencana abu-abu, seperti WhatsApp.
