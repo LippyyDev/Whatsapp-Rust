@@ -641,6 +641,19 @@ pub fn format_nomor(digits: &str) -> String {
     format!("+{digits}")
 }
 
+/// JID nomor telepon dari ketikan pengguna: angka saja, "0" di depan
+/// diganti kode Indonesia 62. `None` bila panjangnya tidak wajar.
+pub fn jid_dari_nomor(ketikan: &str) -> Option<String> {
+    let angka: String = ketikan.chars().filter(char::is_ascii_digit).collect();
+    let angka = match angka.strip_prefix('0') {
+        Some(sisa) => format!("62{sisa}"),
+        None => angka,
+    };
+    (8..=15)
+        .contains(&angka.len())
+        .then(|| format!("{angka}@s.whatsapp.net"))
+}
+
 /// Teks pengganti untuk pengguna yang nomornya belum diketahui (hanya LID).
 pub const NOMOR_TIDAK_DIKETAHUI: &str = "Nomor belum diketahui";
 
@@ -927,6 +940,24 @@ mod tests {
         let mut book = NameBook::new();
         assert!(!book.offer("1@lid", "+62·········82", NameSource::Riwayat));
         assert_eq!(book.get("1@lid"), None);
+    }
+
+    #[test]
+    fn nomor_ketikan_menjadi_jid() {
+        assert_eq!(
+            jid_dari_nomor("0812-3456-7890").as_deref(),
+            Some("6281234567890@s.whatsapp.net")
+        );
+        assert_eq!(
+            jid_dari_nomor("+62 812 3456 7890").as_deref(),
+            Some("6281234567890@s.whatsapp.net")
+        );
+        assert_eq!(
+            jid_dari_nomor("+1 415 555 2671").as_deref(),
+            Some("14155552671@s.whatsapp.net")
+        );
+        assert_eq!(jid_dari_nomor("123"), None);
+        assert_eq!(jid_dari_nomor(""), None);
     }
 
     #[test]

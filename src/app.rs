@@ -111,6 +111,8 @@ pub struct ObrolanApp {
     mengetik_terkirim: Option<(String, Instant)>,
     /// Jumlah chat belum dibaca yang terakhir ditulis di judul jendela.
     judul_belum_dibaca: Option<usize>,
+    /// Isian nomor di dialog "Chat baru".
+    dialog_chat_baru: Option<String>,
     /// Hasil dialog pilih berkas yang sedang terbuka.
     pilih_berkas: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     /// Dialog kirim berkas.
@@ -175,6 +177,7 @@ impl ObrolanApp {
             saluran_diminta: false,
             status_mulai: None,
             pilih_berkas: None,
+            dialog_chat_baru: None,
             judul_belum_dibaca: None,
             mengetik_terkirim: None,
             dialog_kirim: None,
@@ -578,6 +581,67 @@ impl ObrolanApp {
             berkas,
             keterangan,
         });
+    }
+
+    /// Dialog "Chat baru": ketik nomor telepon (08…, 62…, atau +62 …).
+    fn dialog_chat_baru_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(mut nomor) = self.dialog_chat_baru.take() else {
+            return;
+        };
+        let mut selesai: Option<bool> = None;
+        let jid = crate::model::jid_dari_nomor(&nomor);
+        egui::Modal::new(egui::Id::unique(("dialog", "chat-baru"))).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(
+                RichText::new("Chat baru")
+                    .font(theme::font_semibold(17.0))
+                    .color(pal.text),
+            );
+            ui.add_space(8.0);
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut nomor)
+                    .hint_text("Nomor telepon, mis. 0812 3456 7890")
+                    .desired_width(f32::INFINITY),
+            );
+            resp.request_focus();
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && jid.is_some() {
+                selesai = Some(true);
+            }
+            ui.add_space(4.0);
+            let ket = match &jid {
+                Some(j) => format!(
+                    "Buka chat dengan {}",
+                    crate::model::format_nomor(crate::model::jid_user(j))
+                ),
+                None => "Nomor Indonesia boleh diawali 0; nomor negara lain diawali kode negara."
+                    .to_owned(),
+            };
+            ui.label(RichText::new(ket).size(12.5).color(pal.text_secondary));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Batal").clicked() {
+                    selesai = Some(false);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if jid.is_some() && primary_button(ui, pal, "Buka chat").clicked() {
+                        selesai = Some(true);
+                    }
+                });
+            });
+        });
+        if ui_escape(ctx) {
+            selesai = Some(false);
+        }
+        match selesai {
+            None => self.dialog_chat_baru = Some(nomor),
+            Some(false) => {}
+            Some(true) => {
+                if let Some(j) = jid {
+                    self.tab = Tab::Chat;
+                    self.buka_chat_dengan(&j);
+                }
+            }
+        }
     }
 
     /// Dialog sebelum mengirim berkas: daftar berkas dan keterangan.
@@ -1210,6 +1274,7 @@ impl ObrolanApp {
                 });
         }
         self.dialog_kirim_ui(ui.ctx(), &pal);
+        self.dialog_chat_baru_ui(ui.ctx(), &pal);
         if let Some(rx) = &self.pilih_foto_profil
             && let Ok(hasil) = rx.try_recv()
         {
@@ -2030,6 +2095,21 @@ impl ObrolanApp {
                                 mau_keluar = true;
                             }
                         });
+                        // Chat baru dengan nomor telepon (ikon pensil, seperti WhatsApp).
+                        if icon_button(ui, pal, 36.0, |p, c| {
+                            p.text(
+                                c,
+                                Align2::CENTER_CENTER,
+                                ikon::EDIT,
+                                egui::FontId::new(22.0, theme::ikon_family()),
+                                pal.text_secondary,
+                            );
+                        })
+                        .on_hover_text("Chat baru")
+                        .clicked()
+                        {
+                            self.dialog_chat_baru = Some(String::new());
+                        }
                     });
                 });
                 if tutup_arsip {
