@@ -25,6 +25,12 @@ pub enum Command {
     /// tersimpan (`terbaru: false`), atau sebelum pesan terbaru (`true`,
     /// untuk melengkapi pesan lama yang tersimpan tanpa lampiran/kutipan).
     AmbilRiwayat { chat_id: ChatId, terbaru: bool },
+    /// Tolak panggilan masuk yang sedang berdering.
+    TolakPanggilan { call_id: String },
+    /// Muat daftar saluran yang diikuti.
+    MuatSaluran,
+    /// Muat kiriman terbaru sebuah saluran.
+    BukaSaluran { jid: String },
     /// Ubah isi pesan teks milik sendiri.
     EditPesan { target: TargetPesan, text: String },
     /// Hapus pesan: untuk semua orang (pesan sendiri) atau untuk saya.
@@ -85,6 +91,25 @@ impl TargetPesan {
 /// Kabar dari backend ke UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
+    /// Panggilan masuk sedang berdering (belum bisa dijawab di Obrolan).
+    PanggilanMasuk {
+        call_id: String,
+        dari: String,
+        video: bool,
+    },
+    /// Panggilan itu sudah berakhir, dijawab, atau ditolak.
+    PanggilanSelesai {
+        call_id: String,
+    },
+    /// Catatan panggilan berubah (muat ulang tab Panggilan).
+    PanggilanBerubah,
+    /// Daftar saluran yang diikuti.
+    DaftarSaluran(Vec<crate::model::Saluran>),
+    /// Kiriman terbaru sebuah saluran.
+    PesanSaluran {
+        jid: String,
+        pesan: Vec<crate::model::PesanSaluran>,
+    },
     /// Hasil mengunduh lampiran sebuah pesan.
     Media {
         chat_id: ChatId,

@@ -25,7 +25,10 @@ use whatsapp_rust::{HookError, InboundDurabilityHook};
 use crate::avatar::{self, CacheFoto, IsiCache};
 use crate::convert::{self, NameOffer};
 use crate::events::{BackendEvent, Command};
-use crate::model::{AksiChat, ChatId, ChatKind, ChatMessage, MessageStatus, SENDER_SAYA};
+use crate::model::{
+    AksiChat, CatatanPanggilan, ChatId, ChatKind, ChatMessage, MessageStatus, SENDER_SAYA,
+    StatusPanggilan,
+};
 use crate::paths::{self, DataDirs};
 use crate::store::{NewMessage, SharedStore, Store, StoreResult, lock_store};
 
@@ -136,6 +139,8 @@ struct Shared {
     media_jalan: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
     /// Membatasi unduhan lampiran yang berjalan bersamaan.
     media_izin: tokio::sync::Semaphore,
+    /// Panggilan yang sedang berdering: call_id → (lawan, pembuat panggilan).
+    panggilan: std::sync::Mutex<std::collections::HashMap<String, (Jid, Jid)>>,
 }
 
 impl Shared {
@@ -499,6 +504,72 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             }
         }
         Event::Receipt(receipt) => proses_receipt(&shared, receipt).await,
+        Event::IncomingCall(c) => {
+            use whatsapp_rust::wacore::types::call::CallAction;
+            let call_id = c.action.call_id().to_owned();
+            let dari = c.from.to_non_ad_string();
+            let ts = c.timestamp.map(|t| t.as_secs()).unwrap_or_else(now_secs);
+            let (status, video, berdering) = match &c.action {
+                CallAction::Offer { is_video, .. } | CallAction::OfferNotice { is_video, .. } => {
+                    (StatusPanggilan::Masuk, *is_video, !c.offline)
+                }
+                CallAction::Accept { .. } => (StatusPanggilan::Dijawab, false, false),
+                CallAction::Reject { .. } => (StatusPanggilan::Ditolak, false, false),
+                _ => (StatusPanggilan::Masuk, false, false),
+            };
+            if berdering {
+                shared
+                    .panggilan
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        call_id.clone(),
+                        (c.from.clone(), c.action.call_creator().clone()),
+                    );
+                emit.emit(BackendEvent::PanggilanMasuk {
+                    call_id: call_id.clone(),
+                    dari: dari.clone(),
+                    video,
+                });
+            } else if !matches!(
+                c.action,
+                CallAction::Offer { .. } | CallAction::OfferNotice { .. }
+            ) {
+                selesai_panggilan(&shared, &call_id);
+            }
+            catat_panggilan(&shared, call_id, dari, ts, video, status).await;
+        }
+        Event::MissedCall(m) => {
+            let call_id = m.call_id.clone();
+            selesai_panggilan(&shared, &call_id);
+            let dari = m.from.to_non_ad_string();
+            catat_panggilan(
+                &shared,
+                call_id,
+                dari,
+                m.timestamp.as_secs(),
+                false,
+                StatusPanggilan::TakTerjawab,
+            )
+            .await;
+        }
+        Event::CallEndedElsewhere(e) => {
+            use whatsapp_rust::wacore::types::call::ElsewhereOutcome;
+            let status = match e.outcome {
+                ElsewhereOutcome::Accepted => StatusPanggilan::Dijawab,
+                _ => StatusPanggilan::Ditolak,
+            };
+            selesai_panggilan(&shared, &e.call_id);
+            catat_panggilan(
+                &shared,
+                e.call_id.clone(),
+                e.from.to_non_ad_string(),
+                e.timestamp.as_secs(),
+                false,
+                status,
+            )
+            .await;
+        }
         Event::StarUpdate(u) => {
             let ya = u.action.starred.unwrap_or(false);
             let (jid, id) = (u.chat_jid.to_non_ad_string(), u.message_id.clone());
@@ -560,6 +631,15 @@ fn refresh_groups(shared: Arc<Shared>, client: Arc<Client>) {
                         if let Some(subject) = group.subject.as_deref() {
                             store.offer_name(&id, subject, crate::model::NameSource::Resmi)?;
                         }
+                        use whatsapp_rust::GroupHierarchy;
+                        let (induk, komunitas) = match &group.hierarchy {
+                            GroupHierarchy::Community => (None, true),
+                            GroupHierarchy::Subgroup { parent, .. } => {
+                                (Some(parent.to_non_ad_string()), false)
+                            }
+                            _ => (None, false),
+                        };
+                        store.set_hierarki(&id, induk.as_deref(), komunitas)?;
                     }
                     Ok(())
                 })
@@ -697,6 +777,9 @@ async fn after_fatal(
             | Command::Reaksi { .. }
             | Command::Bintangi { .. }
             | Command::AmbilRiwayat { .. }
+            | Command::TolakPanggilan { .. }
+            | Command::MuatSaluran
+            | Command::BukaSaluran { .. }
             | Command::Teruskan { .. }
             | Command::EditPesan { .. }
             | Command::HapusPesan { .. } => emit.emit(BackendEvent::Notice(
@@ -973,6 +1056,120 @@ async fn kirim_tanda_baca(client: Arc<Client>, chat_id: String, pesan: Vec<(Stri
     }
 }
 
+/// Panggilan berhenti berdering: lupakan dan kabari UI.
+fn selesai_panggilan(shared: &Shared, call_id: &str) {
+    shared
+        .panggilan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(call_id);
+    shared.emit.emit(BackendEvent::PanggilanSelesai {
+        call_id: call_id.to_owned(),
+    });
+}
+
+async fn catat_panggilan(
+    shared: &Arc<Shared>,
+    call_id: String,
+    peer: String,
+    ts: i64,
+    video: bool,
+    status: StatusPanggilan,
+) {
+    let catatan = CatatanPanggilan {
+        call_id,
+        peer,
+        ts,
+        video,
+        status,
+    };
+    if let Ok(true) = db(&shared.store, move |s| s.catat_panggilan(&catatan)).await {
+        shared.emit.emit(BackendEvent::PanggilanBerubah);
+    }
+}
+
+async fn tolak_panggilan(client: Arc<Client>, shared: Arc<Shared>, call_id: String) {
+    let data = shared
+        .panggilan
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&call_id)
+        .cloned();
+    let Some((lawan, pembuat)) = data else {
+        selesai_panggilan(&shared, &call_id);
+        return;
+    };
+    match client.voip().reject_call(&call_id, &lawan, &pembuat).await {
+        Ok(()) => {
+            selesai_panggilan(&shared, &call_id);
+            catat_panggilan(
+                &shared,
+                call_id,
+                lawan.to_non_ad_string(),
+                now_secs(),
+                false,
+                StatusPanggilan::Ditolak,
+            )
+            .await;
+        }
+        Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
+            "Panggilan gagal ditolak: {e}"
+        ))),
+    }
+}
+
+async fn muat_saluran(client: Arc<Client>, shared: Arc<Shared>) {
+    if !harus_online(&shared) {
+        return;
+    }
+    match client.newsletter().list_subscribed().await {
+        Ok(daftar) => {
+            let saluran = daftar
+                .into_iter()
+                .map(|n| crate::model::Saluran {
+                    jid: n.jid.to_non_ad_string(),
+                    nama: n.name,
+                    deskripsi: n.description.filter(|d| !d.trim().is_empty()),
+                    pengikut: n.subscriber_count,
+                })
+                .collect();
+            shared.emit.emit(BackendEvent::DaftarSaluran(saluran));
+        }
+        Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
+            "Saluran belum bisa dimuat: {e}"
+        ))),
+    }
+}
+
+async fn buka_saluran(client: Arc<Client>, shared: Arc<Shared>, jid: String) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let Ok(j) = jid.parse::<Jid>() else {
+        return;
+    };
+    match client.newsletter().get_messages(j, 40, None).await {
+        Ok(daftar) => {
+            let pesan = daftar
+                .into_iter()
+                .filter_map(|m| {
+                    let isi = convert::isi_pesan(m.message.as_ref()?)?;
+                    Some(crate::model::PesanSaluran {
+                        id: m.server_id,
+                        ts: i64::try_from(m.timestamp).unwrap_or(0),
+                        teks: isi.teks,
+                        media: isi.media,
+                    })
+                })
+                .collect();
+            shared.emit.emit(BackendEvent::PesanSaluran { jid, pesan });
+        }
+        Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
+            "Kiriman saluran belum bisa dimuat: {e}"
+        ))),
+    }
+}
+
 /// Jumlah lampiran yang boleh diunduh bersamaan.
 const UNDUHAN_SEREMPAK: usize = 3;
 
@@ -1217,6 +1414,7 @@ async fn run_session(
         online: tokio::sync::watch::Sender::new(false),
         media_jalan: std::sync::Mutex::new(std::collections::HashSet::new()),
         media_izin: tokio::sync::Semaphore::new(UNDUHAN_SEREMPAK),
+        panggilan: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
 
     let bot = match build_bot(dirs, &shared).await {
@@ -1257,6 +1455,15 @@ async fn run_session(
                 }
                 Some(Command::Reaksi { target, emoji }) => {
                     sends.spawn(kirim_reaksi(client.clone(), shared.clone(), target, emoji));
+                }
+                Some(Command::TolakPanggilan { call_id }) => {
+                    sends.spawn(tolak_panggilan(client.clone(), shared.clone(), call_id));
+                }
+                Some(Command::MuatSaluran) => {
+                    sends.spawn(muat_saluran(client.clone(), shared.clone()));
+                }
+                Some(Command::BukaSaluran { jid }) => {
+                    sends.spawn(buka_saluran(client.clone(), shared.clone(), jid));
                 }
                 Some(Command::AmbilRiwayat { chat_id, terbaru }) => {
                     sends.spawn(ambil_riwayat(client.clone(), shared.clone(), chat_id, terbaru));
@@ -1816,6 +2023,7 @@ mod tests {
                 online: tokio::sync::watch::Sender::new(false),
                 media_jalan: std::sync::Mutex::new(std::collections::HashSet::new()),
                 media_izin: tokio::sync::Semaphore::new(UNDUHAN_SEREMPAK),
+                panggilan: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
             rx,
         )

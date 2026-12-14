@@ -7,7 +7,7 @@ use whatsapp_rust::wacore::types::presence::ReceiptType;
 
 use crate::model::{
     AksiChat, ChatId, ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameSource,
-    Quote, SENDER_SAYA,
+    Quote, SENDER_SAYA, STATUS_JID,
 };
 use crate::store::NewMessage;
 
@@ -521,14 +521,59 @@ pub fn inbound_aksi(m: &InboundMessage, own: &[String]) -> Option<Aksi> {
     inbound_to_new(m, own).map(|i| Aksi::Baru(Box::new(i)))
 }
 
+/// Pembaruan status (story) dari kontak, disimpan di [`STATUS_JID`].
+fn status_masuk(m: &InboundMessage) -> Option<Inbound> {
+    let info = &*m.info;
+    let src = &info.source;
+    let isi = isi_pesan(&m.message)?;
+    let from_me = src.is_from_me;
+    let sender = if from_me {
+        SENDER_SAYA.to_owned()
+    } else {
+        src.sender.to_non_ad_string()
+    };
+    let push_name = info.push_name.as_str().trim();
+    let sender_name = (!from_me && !push_name.is_empty()).then(|| push_name.to_owned());
+    let alias = src
+        .sender_alt
+        .as_ref()
+        .filter(|alt| src.sender.is_lid() && alt.is_pn())
+        .map(|alt| (src.sender.to_non_ad_string(), alt.to_non_ad_string()));
+    Some(Inbound {
+        new: NewMessage {
+            message: ChatMessage {
+                id: info.id.as_str().to_owned(),
+                chat_id: STATUS_JID.to_owned(),
+                sender: sender.clone(),
+                sender_name: sender_name.clone(),
+                from_me,
+                text: isi.teks,
+                media: isi.media.map(Box::new),
+                timestamp: info.timestamp.as_secs(),
+                status: MessageStatus::Diterima,
+                ..Default::default()
+            },
+            kind: ChatKind::Direct,
+            read: true,
+            media_proto: isi.proto,
+        },
+        name: sender_name.map(|name| NameOffer {
+            jid: sender,
+            name,
+            source: NameSource::PushName,
+        }),
+        alias,
+    })
+}
+
 /// Menerjemahkan satu pesan masuk. `None` bila bukan pesan yang kita tampilkan
 /// (status, kanal, daftar siaran, reaksi, dll).
 pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
     let info = &*m.info;
-    if info.is_status_stanza {
-        return None;
-    }
     let src = &info.source;
+    if info.is_status_stanza || src.chat.to_non_ad_string() == STATUS_JID {
+        return status_masuk(m);
+    }
     let chat_id = chat_id_of(&MessageSourceRef {
         chat: &src.chat,
         is_group: src.is_group,
@@ -614,6 +659,45 @@ pub fn import_history(sync: &wa::HistorySync, own: &[String]) -> HistoryImport {
                 source: NameSource::PushName,
             });
         }
+    }
+
+    // Pembaruan status yang masih berlaku, dikirim bersama riwayat.
+    for web in &sync.status_v3_messages {
+        let (Some(key), Some(pesan)) = (web.key.as_option(), web.message.as_option()) else {
+            continue;
+        };
+        let Some(id) = key.id.clone().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let Some(isi) = isi_pesan(pesan) else {
+            continue;
+        };
+        let from_me = key.from_me.unwrap_or(false);
+        let sender = if from_me {
+            SENDER_SAYA.to_owned()
+        } else {
+            match key.participant.as_ref().or(web.participant.as_ref()) {
+                Some(p) => normalize_jid(p),
+                None => continue,
+            }
+        };
+        out.messages.push(NewMessage {
+            message: ChatMessage {
+                id,
+                chat_id: STATUS_JID.to_owned(),
+                sender,
+                sender_name: web.push_name.clone().filter(|n| !n.trim().is_empty()),
+                from_me,
+                text: isi.teks,
+                media: isi.media.map(Box::new),
+                timestamp: i64::try_from(web.message_timestamp.unwrap_or(0)).unwrap_or(0),
+                status: MessageStatus::Diterima,
+                ..Default::default()
+            },
+            kind: ChatKind::Direct,
+            read: true,
+            media_proto: isi.proto,
+        });
     }
 
     for conv in &sync.conversations {

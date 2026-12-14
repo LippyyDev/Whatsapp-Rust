@@ -76,6 +76,14 @@ pub struct AppState {
     pub history_progress: Option<u32>,
     /// Daftar chat sedang menampilkan arsip.
     pub lihat_arsip: bool,
+    /// Panggilan yang sedang berdering: (call_id, dari, video).
+    pub panggilan_masuk: Option<(String, String, bool)>,
+    /// Ada pembaruan status atau catatan panggilan baru (muat ulang tab).
+    pub bagian_berubah: bool,
+    /// Saluran yang diikuti (`None` = belum dimuat).
+    pub saluran: Option<Vec<crate::model::Saluran>>,
+    /// Kiriman terakhir per saluran.
+    pub pesan_saluran: std::collections::HashMap<String, Vec<crate::model::PesanSaluran>>,
 }
 
 impl Default for AppState {
@@ -95,6 +103,10 @@ impl AppState {
             notice: None,
             history_progress: None,
             lihat_arsip: false,
+            panggilan_masuk: None,
+            bagian_berubah: false,
+            saluran: None,
+            pesan_saluran: std::collections::HashMap::new(),
         }
     }
 
@@ -255,6 +267,12 @@ impl AppState {
                 *self = Self::new();
                 self.notice = Some(message);
             }
+            // Pembaruan status tidak masuk daftar chat; tab Status dimuat ulang.
+            BackendEvent::Message { message, .. }
+                if message.chat_id == crate::model::STATUS_JID =>
+            {
+                self.bagian_berubah = true;
+            }
             BackendEvent::Message { message, kind } => {
                 self.on_message(message, kind, &mut effects);
             }
@@ -263,6 +281,27 @@ impl AppState {
                 msg_id,
                 status,
             } => self.on_status(&chat_id, &msg_id, status),
+            BackendEvent::PanggilanMasuk {
+                call_id,
+                dari,
+                video,
+            } => {
+                self.panggilan_masuk = Some((call_id, dari, video));
+            }
+            BackendEvent::PanggilanSelesai { call_id } => {
+                if self
+                    .panggilan_masuk
+                    .as_ref()
+                    .is_some_and(|(c, _, _)| *c == call_id)
+                {
+                    self.panggilan_masuk = None;
+                }
+            }
+            BackendEvent::PanggilanBerubah => self.bagian_berubah = true,
+            BackendEvent::DaftarSaluran(daftar) => self.saluran = Some(daftar),
+            BackendEvent::PesanSaluran { jid, pesan } => {
+                self.pesan_saluran.insert(jid, pesan);
+            }
             BackendEvent::Alias { lid, pn } => {
                 self.names.set_alias(&lid, &pn);
             }
