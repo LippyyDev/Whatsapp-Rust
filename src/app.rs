@@ -105,6 +105,8 @@ pub struct ObrolanApp {
     profil_isian: Option<crate::pengaturan::ProfilSaya>,
     ukuran_media: Option<u64>,
     pilih_foto_profil: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    /// Jumlah chat belum dibaca yang terakhir ditulis di judul jendela.
+    judul_belum_dibaca: Option<usize>,
     /// Hasil dialog pilih berkas yang sedang terbuka.
     pilih_berkas: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     /// Dialog kirim berkas.
@@ -168,6 +170,7 @@ impl ObrolanApp {
             saluran_diminta: false,
             status_mulai: None,
             pilih_berkas: None,
+            judul_belum_dibaca: None,
             dialog_kirim: None,
             lokal: Default::default(),
             tema_diterapkan: None,
@@ -242,6 +245,7 @@ impl ObrolanApp {
     /// Folder data aplikasi (tempat `obrolan.log`), untuk tombol "Buka folder log".
     pub fn set_data_dir(&mut self, dir: PathBuf) {
         self.lokal = crate::pengaturan::PengaturanLokal::muat(&dir);
+        crate::notifikasi::siapkan(&dir);
         self.data_dir = Some(dir);
     }
 
@@ -371,6 +375,8 @@ impl ObrolanApp {
         // Banyak "muat ulang" dalam satu frame (mis. saat sinkronisasi penuh
         // dari ponsel) cukup dikerjakan sekali di akhir.
         let mut muat_ulang = false;
+        // Jumlah notifikasi yang sudah dimunculkan dalam putaran ini.
+        let mut notif = 0usize;
         // Batasi kerja per frame agar UI tetap responsif saat banjir kabar.
         for putaran in 0.. {
             if putaran == 2000 {
@@ -392,6 +398,9 @@ impl ObrolanApp {
                     hasil,
                 }) => self.terima_media(ctx, chat_id, msg_id, hasil),
                 Ok(event) => {
+                    if let BackendEvent::Message { message, kind } = &event {
+                        self.mungkin_beri_notifikasi(ctx, message, *kind, &mut notif);
+                    }
                     let pesan_keluar = matches!(
                         &event,
                         BackendEvent::Message { message, .. } if message.from_me
@@ -420,6 +429,47 @@ impl ObrolanApp {
         if muat_ulang {
             self.reload_from_store();
         }
+    }
+
+    /// Notifikasi Windows untuk pesan masuk: hanya bila jendela tidak aktif,
+    /// chat tidak dibisukan, pesannya baru (bukan sinkronisasi riwayat), dan
+    /// paling banyak 3 sekaligus.
+    fn mungkin_beri_notifikasi(
+        &self,
+        ctx: &egui::Context,
+        msg: &ChatMessage,
+        kind: ChatKind,
+        notif: &mut usize,
+    ) {
+        if !self.lokal.notifikasi
+            || msg.from_me
+            || msg.chat_id == crate::model::STATUS_JID
+            || *notif >= 3
+            || format::now_secs() - msg.timestamp > 120
+        {
+            return;
+        }
+        let fokus = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if fokus {
+            return;
+        }
+        let sekarang = format::now_secs();
+        if self
+            .state
+            .chats
+            .iter()
+            .any(|c| c.id == msg.chat_id && c.pengaturan.bisu(sekarang))
+        {
+            return;
+        }
+        let (judul, isi) = crate::notifikasi::isi_notifikasi(
+            msg,
+            kind,
+            &self.state.names,
+            self.lokal.pratinjau_notifikasi,
+        );
+        crate::notifikasi::tampilkan(judul, isi);
+        *notif += 1;
     }
 
     fn command(&self, command: Command) {
@@ -2603,6 +2653,18 @@ impl eframe::App for ObrolanApp {
             self.tema_bilah_judul = Some(gelap);
         }
         self.show(ui);
+        // Jumlah chat belum dibaca di judul jendela (terlihat di taskbar).
+        let belum = self.state.unread_chat_count();
+        if self.judul_belum_dibaca != Some(belum) {
+            self.judul_belum_dibaca = Some(belum);
+            let judul = if belum > 0 {
+                format!("Obrolan ({belum})")
+            } else {
+                "Obrolan".to_owned()
+            };
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(judul));
+        }
         // Cadangan bila ada kabar yang datang tanpa membangunkan UI.
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
