@@ -30,13 +30,17 @@ Tampilannya sengaja dibuat mirip WhatsApp Desktop (tata letak dan warna tema gel
 - **Menu pesan** (klik kanan sebuah pesan): reaksi cepat (👍 ❤️ 😂 😮 😢 🙏), balas dengan kutipan, salin, edit pesan sendiri (15 menit), hapus untuk saya, dan hapus untuk semua orang. Reaksi orang lain tampil sebagai pil kecil di bawah gelembung.
 - **Tab di rel kiri**: Panggilan (catatan panggilan masuk, tak terjawab, ditolak; panggilan masuk muncul di atas jendela dengan tombol Tolak, tetapi menjawab harus di ponsel), Status (pembaruan 24 jam terakhir dengan penampil), Saluran (daftar yang diikuti dan kiriman terbaru, hanya baca), dan Komunitas (komunitas beserta grupnya).
 - **Ambil pesan dari ponsel**: tombol di atas percakapan dan menu ⋮ di header chat. "Perbarui pesan dari ponsel" melengkapi foto, stiker, dan kutipan pada pesan yang tersimpan oleh versi lama.
+- **Kirim berkas**: tombol **+** di kotak ketik (Dokumen, Foto & video) atau seret berkas ke jendela chat; ada keterangan dan balasan. Foto dikirim sebagai JPEG dengan gambar kecil.
+- **Pengaturan** (ikon roda gigi di rel kiri): profil (foto, nama, info), privasi akun, tema (ikuti Windows/terang/gelap), unduh otomatis, notifikasi, penyimpanan, bantuan, dan keluar.
+- **Notifikasi Windows** untuk pesan baru saat jendela tidak aktif (chat bisu tidak), dan jumlah chat belum dibaca di judul jendela.
+- **"Sedang mengetik…"** tampil di header dan daftar chat.
 - **Kirim teks** ke chat pribadi maupun grup. Enter mengirim, Shift+Enter baris baru. Centang: jam (mengirim), satu centang (diterima server), dua centang (sampai di perangkat penerima), dua centang biru (dibaca, hanya di chat pribadi; di grup tidak dinaikkan karena tidak diketahui apakah semua anggota sudah membaca), atau tanda seru merah (gagal). Membuka chat mengirim tanda "dibaca" ke pengirim.
 - **Pesan tersimpan lokal** di SQLite, jadi tidak hilang saat aplikasi ditutup. Pesan masuk disimpan dulu sebelum pustaka mengirim konfirmasi ke server (lewat `InboundDurabilityHook`).
 - **Logout**: mencabut perangkat dari akun, lalu menghapus sesi, riwayat, foto profil, dan lampiran lokal.
 
 ### Belum ada
 
-Daftar lengkap per fitur, beserta status dan rencana, ada di [docs/AUDIT-FITUR.md](docs/AUDIT-FITUR.md). Ringkasnya, yang belum ada: mengirim lampiran; memutar video dan pesan suara di dalam aplikasi (saat ini dibuka di pemutar Windows); stiker bergerak tampil diam; memilih di polling; indikator "sedang mengetik"; notifikasi desktop; memulai chat baru dengan nomor; melakukan atau menjawab panggilan; membuat status; halaman pengaturan. Ikon yang belum berfungsi tampil redup dengan tooltip "belum tersedia". Pesan media yang tersimpan oleh versi sebelumnya tampil sebagai penanda teks (mis. `[Gambar]`); buka chatnya lalu pilih ⋮ → **Perbarui pesan dari ponsel** agar foto, stiker, dan kutipannya diambil ulang (ponsel harus tersambung internet).
+Daftar lengkap per fitur, beserta status dan rencana, ada di [docs/AUDIT-FITUR.md](docs/AUDIT-FITUR.md). Ringkasnya, yang belum ada: merekam pesan suara dan mengirim stiker; memutar video dan pesan suara di dalam aplikasi (saat ini dibuka di pemutar Windows); stiker bergerak tampil diam; memilih di polling; memulai chat baru dengan nomor; melakukan atau menjawab panggilan; membuat status; beberapa akun; kunci aplikasi. Ikon yang belum berfungsi tampil redup dengan tooltip "belum tersedia". Pesan media yang tersimpan oleh versi sebelumnya tampil sebagai penanda teks (mis. `[Gambar]`); buka chatnya lalu pilih ⋮ → **Perbarui pesan dari ponsel** agar foto, stiker, dan kutipannya diambil ulang (ponsel harus tersambung internet).
 
 ## Unduh dan jalankan (Windows 10/11, 64-bit)
 

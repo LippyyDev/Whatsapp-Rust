@@ -14,7 +14,7 @@ Keterangan status:
 
 Kolom "Pustaka" merujuk ke `whatsapp-rust` 0.8: ✔ ada API-nya, ✖ tidak ada.
 
-Terakhir diperbarui bersama commit yang mengaktifkan tab Panggilan, Status, Saluran, dan Komunitas.
+Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, notifikasi, dan indikator mengetik.
 
 ## 1. Akun dan koneksi
 
@@ -46,7 +46,7 @@ Terakhir diperbarui bersama commit yang mengaktifkan tab Panggilan, Status, Salu
 | Tandai belum dibaca / sudah dibaca | ✅ | ✔ `mark_chat_as_read` | |
 | Hapus chat, kosongkan chat | ❌ | ✔ `delete_chat`, `clear_chat` | |
 | Kunci chat | ❌ | ✔ `lock_chat` | |
-| Indikator "sedang mengetik…" | ❌ | ✔ `ChatPresence` | Tahap berikutnya. |
+| Indikator "sedang mengetik…" | ✅ | ✔ `ChatPresence`, `chatstate()` | Tampil di header dan daftar chat; status mengetik kita juga dikirim. |
 | Hapus chat, kosongkan chat (menu) | ❌ | ✔ | |
 
 ## 3. Percakapan dan pesan
@@ -94,7 +94,8 @@ Terakhir diperbarui bersama commit yang mengaktifkan tab Panggilan, Status, Salu
 | Lokasi | ✅ | — | Nama + alamat; klik membuka Google Maps. |
 | Kartu kontak | ✅ | — | |
 | Polling | 🟡 | ✔ `polls()` | Pertanyaan dan pilihan tampil; memilih dan hasil suara belum. |
-| Mengirim foto/dokumen/stiker/pesan suara | ❌ | ✔ `upload` + `media::*_message` | Tahap berikutnya. |
+| Mengirim foto, video, audio, dokumen | ✅ | ✔ `upload` + `media::*_message` | Tombol + (dialog berkas) atau seret ke jendela; keterangan dan balasan ikut. Video dikirim tanpa gambar kecil. |
+| Mengirim stiker, merekam pesan suara | ❌ | ✔ | |
 | Pesan lama sebelum versi ini | ⛔ | — | Tersimpan sebagai penanda teks tanpa data unduhan; tautkan ulang untuk mengambil riwayat baru. |
 
 ## 5. Grup dan komunitas
@@ -123,10 +124,11 @@ Terakhir diperbarui bersama commit yang mengaktifkan tab Panggilan, Status, Salu
 | Fitur | Status | Catatan |
 |---|---|---|
 | Tema gelap/terang ikut Windows, bilah judul ikut tema | ✅ | |
-| Notifikasi Windows untuk pesan baru | ❌ | Tahap berikutnya. |
+| Notifikasi Windows untuk pesan baru | ✅ | Saat jendela tidak aktif; chat bisu tidak; isi bisa disembunyikan. Klik notifikasi belum membuka chat. |
+| Jumlah belum dibaca di judul jendela/taskbar | ✅ | |
 | Ikon di system tray | ❌ | |
-| Pengaturan (privasi, notifikasi, unduh otomatis, tema) | ❌ | Lihat `fetch_privacy_settings` / `set_privacy_setting` di pustaka. |
-| Profil sendiri (nama, info, foto) | ❌ | ✔ `profile()` |
+| Pengaturan (privasi, notifikasi, unduh otomatis, tema, penyimpanan) | ✅ | Halaman Pengaturan di rel kiri. |
+| Profil sendiri (nama, info, foto) | ✅ | Pengaturan → Profil. |
 | Blokir kontak | ❌ | ✔ `blocking()` |
 | Pintasan keyboard | 🟡 | Enter kirim, Shift+Enter baris baru. |
 | Penginstal Windows | ✅ | NSIS, per pengguna. |
@@ -147,6 +149,17 @@ Proyek lain yang dipakai sebagai pembanding fitur (bukan sumber kode):
   klien GTK berbahasa Rust.
 - **wptui** ([Andiveli/wptui](https://github.com/Andiveli/wptui)):
   klien terminal (Ratatui).
+
+## Dibandingkan ZapFast
+
+Fitur ZapFast yang sudah ada di Obrolan: balasan, edit, reaksi, teruskan,
+kirim foto/berkas, memuat riwayat lama dari ponsel, notifikasi, tema
+terang/gelap/sistem, bahasa Indonesia. Yang belum: memutar video, GIF,
+stiker bergerak, dan pesan suara di dalam aplikasi; merekam dan mengirim
+pesan suara; mengirim stiker, GIF, dan polling; beberapa akun dalam satu
+jendela; kunci aplikasi/kunci chat; ikon di system tray; ekspor riwayat;
+tautan dengan kode nomor telepon; pintasan keyboard lengkap; pilih teks
+lintas pesan; tema warna kustom.
 
 ## Urutan pengerjaan berikutnya
 
