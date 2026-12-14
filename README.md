@@ -36,7 +36,7 @@ Tampilannya sengaja dibuat mirip WhatsApp Desktop (tata letak dan warna tema gel
 
 ### Belum ada
 
-Daftar lengkap per fitur, beserta status dan rencana, ada di [docs/AUDIT-FITUR.md](docs/AUDIT-FITUR.md). Ringkasnya, yang belum ada: mengirim lampiran; memutar video dan pesan suara di dalam aplikasi (saat ini dibuka di pemutar Windows); stiker bergerak tampil diam; memilih di polling; memuat pesan lebih lama dari 500 terakhir; indikator "sedang mengetik"; notifikasi desktop; memulai chat baru dengan nomor; melakukan atau menjawab panggilan; membuat status; halaman pengaturan. Ikon yang belum berfungsi tampil redup dengan tooltip "belum tersedia". Pesan media yang tersimpan oleh versi sebelumnya tetap tampil sebagai penanda teks (mis. `[Gambar]`) karena data unduhannya tidak ikut tersimpan saat itu.
+Daftar lengkap per fitur, beserta status dan rencana, ada di [docs/AUDIT-FITUR.md](docs/AUDIT-FITUR.md). Ringkasnya, yang belum ada: mengirim lampiran; memutar video dan pesan suara di dalam aplikasi (saat ini dibuka di pemutar Windows); stiker bergerak tampil diam; memilih di polling; indikator "sedang mengetik"; notifikasi desktop; memulai chat baru dengan nomor; melakukan atau menjawab panggilan; membuat status; halaman pengaturan. Ikon yang belum berfungsi tampil redup dengan tooltip "belum tersedia". Pesan media yang tersimpan oleh versi sebelumnya tampil sebagai penanda teks (mis. `[Gambar]`); buka chatnya lalu pilih ⋮ → **Perbarui pesan dari ponsel** agar foto, stiker, dan kutipannya diambil ulang (ponsel harus tersambung internet).
 
 ## Unduh dan jalankan (Windows 10/11, 64-bit)
 
