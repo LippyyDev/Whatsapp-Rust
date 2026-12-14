@@ -155,6 +155,8 @@ pub struct AvatarView<'a> {
     pub minta: &'a RefCell<Vec<(String, bool)>>,
     /// Lampiran pesan (foto, stiker, ...). `None` di tampilan tanpa lampiran.
     pub media: Option<&'a crate::media::MediaView<'a>>,
+    /// Buku nama, untuk memakai foto nomor telepon bagi LID yang dipetakan.
+    pub names: Option<&'a crate::model::NameBook>,
     /// Aksi yang dipilih dari menu sebuah pesan pada frame ini.
     pub aksi: Option<&'a RefCell<Option<crate::chatview::AksiPesan>>>,
     /// Mode pilih: ID pesan yang terpilih di chat terbuka.
@@ -173,6 +175,18 @@ impl AvatarView<'_> {
         grup: bool,
         pal: &Palette,
     ) {
+        // LID yang nomornya diketahui memakai foto milik nomor itu (permintaan
+        // foto lewat LID sering ditolak server).
+        let jid = if grup {
+            jid
+        } else {
+            self.names.and_then(|n| n.nomor_jid(jid)).unwrap_or(jid)
+        };
+        if jid == crate::model::SENDER_SAYA {
+            let (bg, fg) = theme::avatar_colors(jid, pal.dark);
+            icons::avatar(ui.painter(), pusat, radius, bg, fg, false);
+            return;
+        }
         if let Some(AvatarSlot::Tekstur(tekstur)) = self.slots.get(jid) {
             let sisi = radius * 2.0;
             let rect = Rect::from_center_size(pusat, vec2(sisi, sisi));
@@ -324,6 +338,7 @@ mod tests {
                 slots: &slots,
                 minta: &minta,
                 media: None,
+                names: None,
                 aksi: None,
                 dipilih: None,
             };
@@ -370,6 +385,7 @@ mod tests {
                 slots: &slots,
                 minta: &minta,
                 media: None,
+                names: None,
                 aksi: None,
                 dipilih: None,
             };

@@ -674,6 +674,19 @@ impl Store {
         Ok(())
     }
 
+    /// Apakah JID grup ini induk sebuah komunitas.
+    pub fn adalah_komunitas(&self, group_id: &str) -> StoreResult<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT komunitas FROM hierarki WHERE group_id = ?1",
+                params![group_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     /// Komunitas beserta grup-grupnya: (komunitas, [grup]).
     pub fn load_komunitas(&self) -> StoreResult<Vec<(String, Vec<String>)>> {
         let mut stmt = self

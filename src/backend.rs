@@ -787,6 +787,7 @@ async fn after_fatal(
             )),
             Command::Avatars(_)
             | Command::UnduhMedia { .. }
+            | Command::UnduhMediaProto { .. }
             | Command::AturChat { .. }
             | Command::TandaiDibaca { .. } => {}
         }
@@ -822,6 +823,8 @@ async fn build_bot(dirs: &DataDirs, shared: &Arc<Shared>) -> Result<Bot, String>
 struct PermintaanAvatar {
     jid: String,
     grup: bool,
+    /// Grup induk komunitas (fotonya diambil lewat jalur komunitas).
+    komunitas: bool,
     /// Berapa kali permintaan ini sudah gagal.
     gagal: u8,
 }
@@ -848,7 +851,9 @@ async fn ambil_foto_dari_server(
         .jid
         .parse()
         .map_err(|e| format!("JID tidak valid: {e}"))?;
-    let target = if permintaan.grup {
+    let target = if permintaan.komunitas {
+        ProfilePictureTarget::Community(&jid)
+    } else if permintaan.grup {
         ProfilePictureTarget::Group(&jid)
     } else {
         ProfilePictureTarget::Contact(&jid)
@@ -1124,6 +1129,15 @@ async fn muat_saluran(client: Arc<Client>, shared: Arc<Shared>) {
     }
     match client.newsletter().list_subscribed().await {
         Ok(daftar) => {
+            let saluran_url: Vec<(String, Option<String>)> = daftar
+                .iter()
+                .map(|n| {
+                    (
+                        n.jid.to_non_ad_string(),
+                        n.preview_url.clone().or_else(|| n.picture_url.clone()),
+                    )
+                })
+                .collect();
             let saluran = daftar
                 .into_iter()
                 .map(|n| crate::model::Saluran {
@@ -1133,12 +1147,46 @@ async fn muat_saluran(client: Arc<Client>, shared: Arc<Shared>) {
                     pengikut: n.subscriber_count,
                 })
                 .collect();
+            let gambar: Vec<(String, String)> = daftar_url(&saluran_url);
             shared.emit.emit(BackendEvent::DaftarSaluran(saluran));
+            // Foto saluran diambil dari alamat pratinjau yang diberikan server.
+            for (jid, url) in gambar {
+                if let Some(bytes) = unduh_url_foto(&client, &url).await {
+                    shared.emit.emit(BackendEvent::Avatar { jid, bytes });
+                }
+                tokio::time::sleep(JEDA_ANTAR_FOTO).await;
+            }
         }
         Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
             "Saluran belum bisa dimuat: {e}"
         ))),
     }
+}
+
+/// (jid, url) untuk saluran yang punya alamat foto.
+fn daftar_url(daftar: &[(String, Option<String>)]) -> Vec<(String, String)> {
+    daftar
+        .iter()
+        .filter_map(|(j, u)| u.clone().map(|u| (j.clone(), u)))
+        .collect()
+}
+
+/// Mengunduh foto dari alamat milik WhatsApp (foto saluran).
+async fn unduh_url_foto(client: &Client, url: &str) -> Option<Vec<u8>> {
+    use whatsapp_rust::http::HttpRequest;
+    if !avatar::url_foto_aman(url) {
+        return None;
+    }
+    let r = tokio::time::timeout(
+        Duration::from_secs(20),
+        client
+            .http_client()
+            .execute(HttpRequest::get(url.to_owned())),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    (r.status_code == 200 && !r.body.is_empty()).then_some(r.body)
 }
 
 async fn buka_saluran(client: Arc<Client>, shared: Arc<Shared>, jid: String) {
@@ -1148,6 +1196,17 @@ async fn buka_saluran(client: Arc<Client>, shared: Arc<Shared>, jid: String) {
     let Ok(j) = jid.parse::<Jid>() else {
         return;
     };
+    // Info lengkap (jumlah pengikut) hanya ada di metadata per saluran.
+    if let Ok(n) = client.newsletter().get_metadata(&j).await {
+        shared
+            .emit
+            .emit(BackendEvent::InfoSaluran(crate::model::Saluran {
+                jid: jid.clone(),
+                nama: n.name,
+                deskripsi: n.description.filter(|d| !d.trim().is_empty()),
+                pengikut: n.subscriber_count,
+            }));
+    }
     match client.newsletter().get_messages(j, 40, None).await {
         Ok(daftar) => {
             let pesan = daftar
@@ -1159,6 +1218,7 @@ async fn buka_saluran(client: Arc<Client>, shared: Arc<Shared>, jid: String) {
                         ts: i64::try_from(m.timestamp).unwrap_or(0),
                         teks: isi.teks,
                         media: isi.media,
+                        proto: isi.proto,
                     })
                 })
                 .collect();
@@ -1183,6 +1243,7 @@ async fn unduh_media(
     chat_id: String,
     msg_id: String,
     buka: bool,
+    dari_ui: Option<(crate::model::JenisMedia, Vec<u8>)>,
 ) {
     let kunci = (chat_id.clone(), msg_id.clone());
     let baru = shared
@@ -1193,7 +1254,7 @@ async fn unduh_media(
     if !baru {
         return;
     }
-    let hasil = unduh_media_inti(&client, &shared, &dir, &chat_id, &msg_id).await;
+    let hasil = unduh_media_inti(&client, &shared, &dir, &chat_id, &msg_id, dari_ui).await;
     shared
         .media_jalan
         .lock()
@@ -1225,19 +1286,28 @@ async fn unduh_media_inti(
     dir: &std::path::Path,
     chat_id: &str,
     msg_id: &str,
+    dari_ui: Option<(crate::model::JenisMedia, Vec<u8>)>,
 ) -> Result<crate::media::HasilMedia, String> {
     use crate::media::{self, HasilMedia};
     use crate::model::JenisMedia;
     use whatsapp_rust::download::Downloadable;
     use whatsapp_rust::waproto::protobuf::Message as _;
 
-    let (c, m) = (chat_id.to_owned(), msg_id.to_owned());
-    let (jenis, proto) = db(&shared.store, move |s| s.media_proto(&c, &m))
-        .await?
-        .ok_or_else(|| {
-            "Lampiran ini tidak bisa diunduh: pesan tersimpan sebelum Obrolan mendukung lampiran."
-                .to_owned()
-        })?;
+    // Pesan lampiran dari UI (kiriman saluran, tidak tersimpan) atau dari
+    // penyimpanan (chat dan status).
+    let (jenis, proto) = match dari_ui {
+        Some(x) => x,
+        None => {
+            let (c, m) = (chat_id.to_owned(), msg_id.to_owned());
+            db(&shared.store, move |s| s.media_proto(&c, &m))
+                .await?
+                .ok_or_else(|| {
+                    "Lampiran ini tidak bisa diunduh: pesan tersimpan sebelum Obrolan \
+                     mendukung lampiran. Pakai ⋮ → Perbarui pesan dari ponsel."
+                        .to_owned()
+                })?
+        }
+    };
     let pesan =
         wa::Message::decode_from_slice(&proto).map_err(|e| format!("data lampiran rusak: {e}"))?;
 
@@ -1447,7 +1517,11 @@ async fn run_session(
             command = commands.recv() => match command {
                 Some(Command::Avatars(daftar)) => {
                     for (jid, grup) in daftar {
-                        let _ = avatar_tx.send(PermintaanAvatar { jid, grup, gagal: 0 });
+                        let komunitas = grup && {
+                            let j = jid.clone();
+                            db(&shared.store, move |s| s.adalah_komunitas(&j)).await.unwrap_or(false)
+                        };
+                        let _ = avatar_tx.send(PermintaanAvatar { jid, grup, komunitas, gagal: 0 });
                     }
                 }
                 Some(Command::SendText { chat_id, text, balasan }) => {
@@ -1494,6 +1568,18 @@ async fn run_session(
                         chat_id,
                         msg_id,
                         buka,
+                        None,
+                    ));
+                }
+                Some(Command::UnduhMediaProto { chat_id, msg_id, jenis, proto, buka }) => {
+                    sends.spawn(unduh_media(
+                        client.clone(),
+                        shared.clone(),
+                        dirs.media_dir(),
+                        chat_id,
+                        msg_id,
+                        buka,
+                        Some((jenis, proto)),
                     ));
                 }
                 Some(Command::Logout) => {

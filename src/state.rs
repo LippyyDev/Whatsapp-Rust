@@ -299,6 +299,15 @@ impl AppState {
             }
             BackendEvent::PanggilanBerubah => self.bagian_berubah = true,
             BackendEvent::DaftarSaluran(daftar) => self.saluran = Some(daftar),
+            BackendEvent::InfoSaluran(info) => {
+                if let Some(s) = self
+                    .saluran
+                    .as_mut()
+                    .and_then(|d| d.iter_mut().find(|s| s.jid == info.jid))
+                {
+                    *s = info;
+                }
+            }
             BackendEvent::PesanSaluran { jid, pesan } => {
                 self.pesan_saluran.insert(jid, pesan);
             }

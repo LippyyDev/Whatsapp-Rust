@@ -557,12 +557,14 @@ fn main() -> eframe::Result {
                                         ts: chrono::Utc::now().timestamp() - 7200,
                                         teks: "*Pendaftaran semester baru* dibuka hari ini sampai 20 Desember.".into(),
                                         media: None,
+                                        proto: None,
                                     },
                                     PesanSaluran {
                                         id: 2,
                                         ts: chrono::Utc::now().timestamp() - 600,
                                         teks: "Jadwal ujian sudah bisa diunduh di portal akademik 📄".into(),
                                         media: None,
+                                        proto: None,
                                     },
                                 ],
                             });

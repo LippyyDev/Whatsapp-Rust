@@ -352,6 +352,8 @@ pub struct PesanSaluran {
     pub ts: i64,
     pub teks: String,
     pub media: Option<InfoMedia>,
+    /// Pesan lampiran asli untuk diunduh.
+    pub proto: Option<Vec<u8>>,
 }
 
 /// Teks pengganti untuk pesan yang dihapus.
@@ -452,9 +454,11 @@ impl NameSource {
 /// Buku nama: JID -> nama terbaik yang diketahui.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NameBook {
-    names: HashMap<String, (String, NameSource)>,
+    // Dibungkus `Arc` supaya menyalin buku nama (mis. untuk tampilan tiap
+    // frame) murah; perubahan memakai salin-saat-tulis.
+    names: std::sync::Arc<HashMap<String, (String, NameSource)>>,
     /// LID (`…@lid`) → JID nomor telepon (`…@s.whatsapp.net`).
-    aliases: HashMap<String, String>,
+    aliases: std::sync::Arc<HashMap<String, String>>,
 }
 
 /// Pemetaan LID → nomor hanya sah bila kiri benar-benar LID dan kanan nomor
@@ -525,7 +529,7 @@ impl NameBook {
         if !should_replace_name(old, name, source) {
             return false;
         }
-        self.names.insert(jid.to_owned(), (name.to_owned(), source));
+        std::sync::Arc::make_mut(&mut self.names).insert(jid.to_owned(), (name.to_owned(), source));
         true
     }
 
@@ -554,7 +558,7 @@ impl NameBook {
         if !alias_sah(lid, pn) || self.aliases.get(lid).is_some_and(|p| p == pn) {
             return false;
         }
-        self.aliases.insert(lid.to_owned(), pn.to_owned());
+        std::sync::Arc::make_mut(&mut self.aliases).insert(lid.to_owned(), pn.to_owned());
         true
     }
 

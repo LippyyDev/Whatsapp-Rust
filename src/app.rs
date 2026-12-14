@@ -90,6 +90,8 @@ pub struct ObrolanApp {
     saluran_dibuka: Option<String>,
     /// Daftar saluran sudah diminta ke backend pada sesi ini.
     saluran_diminta: bool,
+    /// Status yang sedang tampil dan sejak kapan (untuk maju otomatis).
+    status_mulai: Option<((Option<String>, usize), Instant)>,
 }
 
 /// Isi dialog teruskan.
@@ -140,6 +142,7 @@ impl ObrolanApp {
             status_dibuka: None,
             saluran_dibuka: None,
             saluran_diminta: false,
+            status_mulai: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -293,8 +296,9 @@ impl ObrolanApp {
         msg_id: String,
         hasil: HasilMedia,
     ) {
-        // Lampiran untuk chat yang sudah ditutup dibuang, kecuali status.
+        // Lampiran untuk chat yang sudah ditutup dibuang, kecuali status dan saluran.
         if chat_id != crate::model::STATUS_JID
+            && !chat_id.starts_with("saluran:")
             && self.state.open.as_ref().is_none_or(|o| o.id != chat_id)
         {
             return;
@@ -782,6 +786,7 @@ impl ObrolanApp {
         let minta_media = RefCell::new(Vec::new());
         let aksi_pesan = RefCell::new(None);
         let dipilih = self.dipilih.clone();
+        let names_view = self.state.names.clone();
         {
             let media_view = MediaView {
                 slots: &media,
@@ -792,6 +797,7 @@ impl ObrolanApp {
                 slots: &avatars,
                 minta: &minta,
                 media: Some(&media_view),
+                names: Some(&names_view),
                 aksi: Some(&aksi_pesan),
                 dipilih: dipilih.as_ref(),
             };
@@ -820,6 +826,26 @@ impl ObrolanApp {
                 Some(MediaSlot::Menunggu) if !buka => continue,
                 _ => {}
             }
+            // Kiriman saluran tidak tersimpan; pesan lampirannya dibawa dari sini.
+            if let Some(jid) = chat_id.strip_prefix("saluran:") {
+                let proto = self.state.pesan_saluran.get(jid).and_then(|daftar| {
+                    daftar
+                        .iter()
+                        .find(|p| p.id.to_string() == msg_id)
+                        .and_then(|p| Some((p.media.as_ref()?.jenis, p.proto.clone()?)))
+                });
+                if let Some((jenis, proto)) = proto {
+                    self.media.insert(kunci, MediaSlot::Menunggu);
+                    self.command(Command::UnduhMediaProto {
+                        chat_id,
+                        msg_id,
+                        jenis,
+                        proto,
+                        buka,
+                    });
+                }
+                continue;
+            }
             self.media.insert(kunci, MediaSlot::Menunggu);
             self.command(Command::UnduhMedia {
                 chat_id,
@@ -827,7 +853,9 @@ impl ObrolanApp {
                 buka,
             });
         }
-        let minta = minta.into_inner();
+        let mut minta = minta.into_inner();
+        // Foto saluran datang bersama daftar saluran, bukan lewat pencarian foto.
+        minta.retain(|(jid, _)| !jid.ends_with("@newsletter"));
         if !minta.is_empty() {
             for (jid, _) in &minta {
                 self.avatars.insert(jid.clone(), AvatarSlot::Menunggu);
@@ -1170,7 +1198,15 @@ impl ObrolanApp {
                 self.saluran_dibuka.as_deref(),
             ),
             Tab::Komunitas => {
-                bagian::daftar_komunitas(ui, pal, view, &self.state.names, &self.komunitas)
+                let chats = &self.state.chats;
+                let names = &self.state.names;
+                let pratinjau = |id: &str| -> Option<String> {
+                    chats
+                        .iter()
+                        .find(|c| c.id == id && !c.preview.is_empty())
+                        .map(|c| chatview::teks_sebutan(&c.preview, names))
+                };
+                bagian::daftar_komunitas(ui, pal, view, names, &self.komunitas, &pratinjau)
             }
         };
         if let Some(a) = aksi {
@@ -1192,8 +1228,39 @@ impl ObrolanApp {
                 match terbuka {
                     Some((daftar, i)) => {
                         let i = i.min(daftar.len().saturating_sub(1));
-                        match bagian::penampil_status(ui, pal, view, &self.state.names, &daftar, i)
-                        {
+                        // Maju otomatis tiap 6 detik untuk teks dan foto, seperti
+                        // WhatsApp; video menunggu diklik.
+                        const DURASI: f32 = 6.0;
+                        let kunci = (self.status_dibuka.clone().map(|(s, _)| s), i);
+                        if self.status_mulai.as_ref().is_none_or(|(k, _)| *k != kunci) {
+                            self.status_mulai = Some((kunci, Instant::now()));
+                        }
+                        let video = daftar[i]
+                            .media
+                            .as_deref()
+                            .is_some_and(|m| !m.jenis.unduh_otomatis() && m.jenis.bisa_diunduh());
+                        let lewat = self
+                            .status_mulai
+                            .as_ref()
+                            .map_or(0.0, |(_, t)| t.elapsed().as_secs_f32());
+                        let kemajuan = if video { 0.0 } else { lewat / DURASI };
+                        let mut geser = bagian::penampil_status(
+                            ui,
+                            pal,
+                            view,
+                            &self.state.names,
+                            &daftar,
+                            i,
+                            kemajuan,
+                        );
+                        if !video && kemajuan >= 1.0 && geser.is_none() {
+                            geser = Some(if i + 1 < daftar.len() { 1 } else { 0 });
+                        }
+                        if !video {
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(50));
+                        }
+                        match geser {
                             Some(0) => self.status_dibuka = None,
                             Some(d) => {
                                 if let Some((_, idx)) = &mut self.status_dibuka {
@@ -1476,10 +1543,26 @@ impl ObrolanApp {
                 }
                 ui.add_space(8.0);
                 self.status_banner(ui, pal);
-                self.search_box(ui, pal);
-                ui.add_space(8.0);
-                self.filter_chips(ui, pal);
-                ui.add_space(6.0);
+                if self.state.lihat_arsip {
+                    // Seperti WhatsApp: tanpa pencarian/penyaring, dengan keterangan.
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Chat ini tetap diarsipkan walau ada pesan baru. \
+                                 Klik kanan sebuah chat untuk membatalkan pengarsipan.",
+                            )
+                            .size(12.5)
+                            .color(pal.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                } else {
+                    self.search_box(ui, pal);
+                    ui.add_space(8.0);
+                    self.filter_chips(ui, pal);
+                    ui.add_space(6.0);
+                }
             });
         if mau_keluar {
             self.confirm_logout = true;
@@ -1793,7 +1876,7 @@ impl ObrolanApp {
         // Tepi responsif seperti WhatsApp Desktop; kanan diberi ruang untuk scrollbar.
         // Scrollbar menempel di tepi kanan panel (seperti WhatsApp), jadi
         // tepi kiri-kanan dipasang di dalam area gulir, bukan di luarnya.
-        let tepi = (ui.available_width() * 0.055).clamp(16.0, 64.0);
+        let tepi = (ui.available_width() * 0.025).clamp(12.0, 28.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .stick_to_bottom(true)

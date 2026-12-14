@@ -27,6 +27,14 @@ pub enum Command {
     AmbilRiwayat { chat_id: ChatId, terbaru: bool },
     /// Tolak panggilan masuk yang sedang berdering.
     TolakPanggilan { call_id: String },
+    /// Unduh lampiran dari pesan lampiran yang dibawa UI (kiriman saluran).
+    UnduhMediaProto {
+        chat_id: String,
+        msg_id: String,
+        jenis: crate::model::JenisMedia,
+        proto: Vec<u8>,
+        buka: bool,
+    },
     /// Muat daftar saluran yang diikuti.
     MuatSaluran,
     /// Muat kiriman terbaru sebuah saluran.
@@ -105,6 +113,8 @@ pub enum BackendEvent {
     PanggilanBerubah,
     /// Daftar saluran yang diikuti.
     DaftarSaluran(Vec<crate::model::Saluran>),
+    /// Info lengkap satu saluran (jumlah pengikut terbaru).
+    InfoSaluran(crate::model::Saluran),
     /// Kiriman terbaru sebuah saluran.
     PesanSaluran {
         jid: String,

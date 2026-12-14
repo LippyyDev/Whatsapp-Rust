@@ -425,6 +425,7 @@ pub fn penampil_status(
     names: &NameBook,
     daftar: &[ChatMessage],
     indeks: usize,
+    kemajuan: f32,
 ) -> Option<i32> {
     let mut geser = None;
     let rect = ui.max_rect();
@@ -439,12 +440,17 @@ pub fn penampil_status(
     for i in 0..n {
         let x = rect.left() + 20.0 + i as f32 * (lebar_seg + 4.0);
         let r = egui::Rect::from_min_size(pos2(x, rect.top() + 12.0), vec2(lebar_seg, 3.0));
-        let warna = if i <= indeks {
-            Color32::WHITE
-        } else {
-            Color32::from_white_alpha(70)
+        ui.painter()
+            .rect_filled(r, 2.0, Color32::from_white_alpha(70));
+        let isi = match i.cmp(&indeks) {
+            std::cmp::Ordering::Less => 1.0,
+            std::cmp::Ordering::Equal => kemajuan.clamp(0.0, 1.0),
+            std::cmp::Ordering::Greater => 0.0,
         };
-        ui.painter().rect_filled(r, 2.0, warna);
+        if isi > 0.0 {
+            let terisi = egui::Rect::from_min_size(r.min, vec2(r.width() * isi, r.height()));
+            ui.painter().rect_filled(terisi, 2.0, Color32::WHITE);
+        }
     }
     // Kepala: avatar, nama, waktu, tombol tutup.
     let kepala = egui::Rect::from_min_size(
@@ -549,12 +555,25 @@ pub fn penampil_status(
                 }
             }
             if !media.jenis.unduh_otomatis() && media.jenis.bisa_diunduh() {
+                ui.painter()
+                    .circle_filled(isi.center(), 30.0, Color32::from_black_alpha(150));
+                icons::play(
+                    ui.painter(),
+                    isi.center() + vec2(2.0, 0.0),
+                    34.0,
+                    Color32::WHITE,
+                );
                 let resp = ui.interact(
                     isi,
                     ui.scope_id().with(("status-isi", &m.id)),
                     Sense::click(),
                 );
-                if resp.on_hover_text("Klik untuk membuka").clicked()
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp
+                    .on_hover_text("Klik untuk memutar di pemutar Windows")
+                    .clicked()
                     && let Some(mv) = view.media
                 {
                     mv.minta(STATUS_JID, &m.id, true);
@@ -681,6 +700,89 @@ pub fn angka_ringkas(n: u64) -> String {
     }
 }
 
+/// Lampiran sebuah kiriman (saluran atau status) di dalam kotak `lebar`.
+/// Foto diunduh otomatis; video/dokumen diunduh lalu dibuka saat diklik.
+fn lampiran_kiriman(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    view: &AvatarView,
+    kunci_chat: &str,
+    id: &str,
+    media: &crate::model::InfoMedia,
+    lebar: f32,
+) {
+    use crate::model::JenisMedia;
+    let Some(mv) = view.media else {
+        return;
+    };
+    let slot = mv.slot(kunci_chat, id);
+    match media.jenis {
+        JenisMedia::Gambar | JenisMedia::Video | JenisMedia::Gif => {
+            if media.jenis == JenisMedia::Gambar && slot.is_none() {
+                mv.minta(kunci_chat, id, false);
+            }
+            let tekstur = match slot {
+                Some(MediaSlot::Gambar { tekstur, .. }) => Some(tekstur.clone()),
+                _ => mv.thumb(ui.ctx(), kunci_chat, id, media.thumb.as_deref()),
+            };
+            let (l, t) = crate::media::ukuran_tampil(media.lebar, media.tinggi, lebar);
+            let (r, resp) = ui.allocate_exact_size(vec2(l, t), Sense::click());
+            match &tekstur {
+                Some(tx) => {
+                    let [tw, th]: [f32; 2] = tx.resolution_vec2().max(vec2(1.0, 1.0)).into();
+                    let skala = (r.width() / tw).max(r.height() / th);
+                    let uv = egui::Rect::from_center_size(
+                        pos2(0.5, 0.5),
+                        vec2(r.width() / skala / tw, r.height() / skala / th),
+                    );
+                    egui::Image::from_texture(tx)
+                        .uv(uv)
+                        .corner_radius(6)
+                        .paint_at(ui, r);
+                }
+                None => {
+                    ui.painter().rect_filled(r, 6.0, pal.input_bg);
+                }
+            }
+            let p = ui.painter();
+            if matches!(slot, Some(MediaSlot::Menunggu)) {
+                p.circle_filled(r.center(), 22.0, Color32::from_black_alpha(140));
+                ui.put(
+                    egui::Rect::from_center_size(r.center(), vec2(24.0, 24.0)),
+                    egui::Spinner::new().size(22.0).color(Color32::WHITE),
+                );
+            } else if media.jenis != JenisMedia::Gambar {
+                p.circle_filled(r.center(), 24.0, Color32::from_black_alpha(140));
+                icons::play(p, r.center() + vec2(1.5, 0.0), 26.0, Color32::WHITE);
+            }
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp
+                .on_hover_text(if media.jenis == JenisMedia::Gambar {
+                    "Klik untuk membuka ukuran penuh"
+                } else {
+                    "Klik untuk memutar di pemutar Windows"
+                })
+                .clicked()
+            {
+                mv.minta(kunci_chat, id, true);
+            }
+        }
+        _ => {
+            let teks = media.ringkasan("");
+            let resp = ui.add(
+                egui::Button::new(RichText::new(teks).color(pal.text))
+                    .fill(Color32::from_black_alpha(40))
+                    .min_size(vec2(lebar, 44.0)),
+            );
+            if media.jenis.bisa_diunduh() && resp.on_hover_text("Klik untuk membuka").clicked() {
+                mv.minta(kunci_chat, id, true);
+            }
+        }
+    }
+}
+
 /// Isi saluran di panel kanan: kepala dan kiriman terbaru (hanya baca).
 pub fn isi_saluran(
     ui: &mut egui::Ui,
@@ -697,23 +799,25 @@ pub fn isi_saluran(
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
                 view.gambar(ui, r.center(), 20.0, &saluran.jid, true, pal);
+                ui.add_space(4.0);
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
                         RichText::new(&saluran.nama)
                             .font(theme::font_semibold(16.5))
                             .color(pal.text),
                     );
-                    ui.label(
-                        RichText::new(format!(
-                            "Saluran · {} pengikut",
-                            angka_ringkas(saluran.pengikut)
-                        ))
-                        .size(12.5)
-                        .color(pal.text_secondary),
-                    );
+                    let pengikut = if saluran.pengikut > 0 {
+                        format!("Saluran · {} pengikut", angka_ringkas(saluran.pengikut))
+                    } else {
+                        "Saluran".to_owned()
+                    };
+                    ui.label(RichText::new(pengikut).size(12.5).color(pal.text_secondary));
                 });
             });
         });
+    let area = ui.available_rect_before_wrap();
+    theme::paint_doodles(&ui.painter_at(area), area, pal.doodle);
     let Some(pesan) = pesan else {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
@@ -724,63 +828,92 @@ pub fn isi_saluran(
     let offset = format::local_offset_secs();
     let mut urut: Vec<&PesanSaluran> = pesan.iter().collect();
     urut.sort_by_key(|p| p.ts);
+    let kunci = format!("saluran:{}", saluran.jid);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
+            let tepi = (ui.available_width() * 0.025).clamp(12.0, 28.0) as i8;
             egui::Frame::new()
-                .inner_margin(Margin::symmetric(40, 12))
+                .inner_margin(Margin {
+                    left: tepi,
+                    right: tepi,
+                    top: 12,
+                    bottom: 12,
+                })
                 .show(ui, |ui| {
+                    if let Some(d) = &saluran.deskripsi {
+                        ui.vertical_centered(|ui| {
+                            egui::Frame::new()
+                                .fill(pal.pill_bg)
+                                .corner_radius(8)
+                                .inner_margin(Margin::symmetric(12, 6))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(420.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(d).size(12.5).color(pal.text_secondary),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        });
+                        ui.add_space(10.0);
+                    }
                     if urut.is_empty() {
                         ui.label(RichText::new("Belum ada kiriman.").color(pal.text_secondary));
                     }
-                    let maks = (ui.available_width() * 0.7).clamp(240.0, 560.0);
+                    let maks = (ui.available_width() * 0.75).clamp(260.0, 520.0);
                     for p in urut {
+                        let id = p.id.to_string();
                         egui::Frame::new()
                             .fill(pal.bubble_in)
                             .corner_radius(8)
-                            .inner_margin(Margin::symmetric(9, 7))
+                            .inner_margin(Margin::same(4))
                             .show(ui, |ui| {
-                                ui.set_max_width(maks);
+                                ui.set_width(maks);
                                 ui.spacing_mut().item_spacing.y = 4.0;
                                 if let Some(media) = &p.media {
-                                    let kunci = format!("saluran:{}", saluran.jid);
-                                    let id = p.id.to_string();
-                                    let tekstur = view
-                                        .media
-                                        .and_then(|mv| mv.thumb(ui.ctx(), &kunci, &id, media.thumb.as_deref()));
-                                    match tekstur {
-                                        Some(t) => {
-                                            let (l, tg) = crate::media::ukuran_tampil(media.lebar, media.tinggi, maks.min(320.0));
-                                            let (r, _) = ui.allocate_exact_size(vec2(l, tg), Sense::hover());
-                                            egui::Image::from_texture(&t).corner_radius(6).paint_at(ui, r);
-                                        }
-                                        None => {
-                                            ui.label(RichText::new(media.ringkasan("")).color(pal.text_secondary));
-                                        }
-                                    }
+                                    lampiran_kiriman(ui, pal, view, &kunci, &id, media, maks);
                                 }
-                                if !p.teks.is_empty() {
-                                    let potongan = crate::richtext::urai(&p.teks);
-                                    ui.add(egui::Label::new(crate::chatview::job_dari_potongan(&potongan, pal, 14.5, maks)).wrap());
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                    ui.label(
-                                        RichText::new(format::clock(p.ts, offset))
-                                            .size(11.5)
-                                            .color(pal.text_secondary),
-                                    );
-                                });
+                                egui::Frame::new()
+                                    .inner_margin(Margin::symmetric(5, 2))
+                                    .show(ui, |ui| {
+                                        if !p.teks.is_empty() {
+                                            let potongan = crate::richtext::urai(&p.teks);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    crate::chatview::job_dari_potongan(
+                                                        &potongan,
+                                                        pal,
+                                                        14.5,
+                                                        maks - 10.0,
+                                                    ),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                            ui.label(
+                                                RichText::new(format::clock(p.ts, offset))
+                                                    .size(11.5)
+                                                    .color(pal.text_secondary),
+                                            );
+                                        });
+                                    });
                             });
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                     }
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("Saluran hanya bisa dibaca di Obrolan; reaksi dan balasan belum tersedia.")
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(
+                                "Reaksi dan balasan ke saluran belum tersedia di Obrolan.",
+                            )
                             .size(12.0)
                             .italics()
                             .color(pal.text_secondary),
-                    );
+                        );
+                    });
                 });
         });
 }
@@ -793,6 +926,7 @@ pub fn daftar_komunitas(
     view: &AvatarView,
     names: &NameBook,
     komunitas: &[(String, Vec<String>)],
+    pratinjau: &dyn Fn(&str) -> Option<String>,
 ) -> Option<AksiBagian> {
     let mut aksi = None;
     judul_tab(ui, pal, "Komunitas");
@@ -808,6 +942,7 @@ pub fn daftar_komunitas(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for (k, grup) in komunitas {
+                // Kepala komunitas: foto, nama, jumlah grup.
                 let nama = display_title(k, ChatKind::Group, names);
                 let ket = format!("{} grup", grup.len());
                 if baris(
@@ -828,32 +963,39 @@ pub fn daftar_komunitas(
                 {
                     aksi = Some(AksiBagian::BukaChat(k.clone()));
                 }
+                // Grup-grupnya, lebih kecil dan menjorok.
                 for g in grup {
+                    let lebar = ui.available_width();
+                    let (rect, resp) = ui.allocate_exact_size(vec2(lebar, 56.0), Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.hovered() {
+                        ui.painter()
+                            .rect_filled(rect.shrink2(vec2(8.0, 2.0)), 10.0, pal.row_hover);
+                    }
+                    let c = pos2(rect.left() + 56.0, rect.center().y);
+                    view.gambar(ui, c, 17.0, g, true, pal);
+                    let kiri = rect.left() + 84.0;
+                    let lebar_teks = rect.right() - kiri - 20.0;
                     let nama = display_title(g, ChatKind::Group, names);
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        ui.vertical(|ui| {
-                            if baris(
-                                ui,
-                                pal,
-                                view,
-                                g,
-                                true,
-                                &nama,
-                                "Grup di komunitas",
-                                pal.text_secondary,
-                                "",
-                                None,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                aksi = Some(AksiBagian::BukaChat(g.clone()));
-                            }
-                        });
-                    });
+                    let gj = satu_baris(ui, &nama, theme::font(15.0), pal.text, lebar_teks);
+                    let ket = pratinjau(g).unwrap_or_else(|| "Grup di komunitas".to_owned());
+                    let gk =
+                        satu_baris(ui, &ket, theme::font(13.0), pal.text_secondary, lebar_teks);
+                    let p = ui.painter();
+                    p.galley(pos2(kiri, rect.top() + 9.0), gj, pal.text);
+                    p.galley(pos2(kiri, rect.top() + 31.0), gk, pal.text_secondary);
+                    if resp.clicked() {
+                        aksi = Some(AksiBagian::BukaChat(g.clone()));
+                    }
                 }
-                ui.separator();
+                ui.add_space(4.0);
+                let y = ui.cursor().top();
+                let x = ui.max_rect();
+                ui.painter().line_segment(
+                    [pos2(x.left() + 20.0, y), pos2(x.right() - 20.0, y)],
+                    egui::Stroke::new(1.0, pal.divider),
+                );
+                ui.add_space(6.0);
             }
         });
     aksi
