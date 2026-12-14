@@ -11,8 +11,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    AksiChat, ChatId, ChatKind, ChatMessage, ChatSummary, InfoMedia, JenisMedia, MessageStatus,
-    NameBook, NameSource, PengaturanChat, Quote, SENDER_SAYA, should_replace_name,
+    AksiChat, CatatanPanggilan, ChatId, ChatKind, ChatMessage, ChatSummary, InfoMedia, JenisMedia,
+    MessageStatus, NameBook, NameSource, PengaturanChat, Quote, SENDER_SAYA, StatusPanggilan,
+    should_replace_name,
 };
 
 const FLAG_DITERUSKAN: i64 = 1;
@@ -27,7 +28,7 @@ fn flags_dari(m: &ChatMessage) -> i64 {
         | (if m.starred { FLAG_BINTANG } else { 0 })
 }
 
-const VERSI_SKEMA: i64 = 6;
+const VERSI_SKEMA: i64 = 7;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -206,6 +207,26 @@ impl Store {
                      PRIMARY KEY(chat_id, msg_id, reactor)
                  );
                  PRAGMA user_version = 6;
+                 COMMIT;",
+            )?;
+        }
+        if versi < 7 {
+            // v7: catatan panggilan dan hubungan grup–komunitas.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE IF NOT EXISTS panggilan(
+                     call_id TEXT PRIMARY KEY,
+                     peer TEXT NOT NULL,
+                     ts INTEGER NOT NULL,
+                     video INTEGER NOT NULL,
+                     status INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS hierarki(
+                     group_id TEXT PRIMARY KEY,
+                     parent TEXT,
+                     komunitas INTEGER NOT NULL DEFAULT 0
+                 );
+                 PRAGMA user_version = 7;
                  COMMIT;",
             )?;
         }
@@ -459,6 +480,7 @@ impl Store {
                       ORDER BY m.ts DESC, m.rowid DESC LIMIT 1),
                     c.archived, c.pinned, c.muted_until, c.marked_unread
              FROM chats c
+             WHERE c.id <> 'status@broadcast'
              ORDER BY c.pinned DESC, c.last_ts DESC, c.id ASC",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -606,6 +628,71 @@ impl Store {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?)
+    }
+
+    /// Mencatat atau memperbarui panggilan. Status hanya naik (mis. dari
+    /// "masuk" ke "tak terjawab"), tidak pernah turun. `true` bila berubah.
+    pub fn catat_panggilan(&self, c: &CatatanPanggilan) -> StoreResult<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO panggilan(call_id, peer, ts, video, status) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(call_id) DO UPDATE SET status = excluded.status
+             WHERE excluded.status > panggilan.status",
+            params![c.call_id, c.peer, c.ts, c.video, c.status as i64],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn load_panggilan(&self, batas: usize) -> StoreResult<Vec<CatatanPanggilan>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT call_id, peer, ts, video, status FROM panggilan ORDER BY ts DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![batas as i64], |r| {
+            Ok(CatatanPanggilan {
+                call_id: r.get(0)?,
+                peer: r.get(1)?,
+                ts: r.get(2)?,
+                video: r.get(3)?,
+                status: StatusPanggilan::from_code(r.get(4)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Mencatat kedudukan sebuah grup: komunitas, anak komunitas, atau biasa.
+    pub fn set_hierarki(
+        &self,
+        group_id: &str,
+        parent: Option<&str>,
+        komunitas: bool,
+    ) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO hierarki(group_id, parent, komunitas) VALUES (?1, ?2, ?3)
+             ON CONFLICT(group_id) DO UPDATE SET parent = excluded.parent,
+                 komunitas = excluded.komunitas",
+            params![group_id, parent, komunitas],
+        )?;
+        Ok(())
+    }
+
+    /// Komunitas beserta grup-grupnya: (komunitas, [grup]).
+    pub fn load_komunitas(&self) -> StoreResult<Vec<(String, Vec<String>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT group_id FROM hierarki WHERE komunitas = 1 ORDER BY group_id")?;
+        let induk: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT group_id FROM hierarki WHERE parent = ?1 ORDER BY group_id")?;
+        let mut out = Vec::new();
+        for k in induk {
+            let anak: Vec<String> = stmt
+                .query_map(params![k], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            out.push((k, anak));
+        }
+        Ok(out)
     }
 
     /// Menandai/mencabut bintang sebuah pesan. `true` bila berubah.
@@ -883,7 +970,8 @@ impl Store {
     pub fn clear_all(&mut self) -> StoreResult<()> {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
-            "DELETE FROM messages; DELETE FROM chats; DELETE FROM names; DELETE FROM aliases;",
+            "DELETE FROM messages; DELETE FROM chats; DELETE FROM names; DELETE FROM aliases;
+             DELETE FROM reactions; DELETE FROM panggilan; DELETE FROM hierarki;",
         )?;
         tx.commit()?;
         self.conn.execute_batch("VACUUM;")?;
@@ -940,7 +1028,7 @@ fn refresh_preview(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> rusqlite::R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::AksiChat;
+    use crate::model::{AksiChat, STATUS_JID};
     use crate::testutil::TempDir;
 
     fn pesan(chat: &str, id: &str, ts: i64, text: &str, dari_saya: bool) -> NewMessage {
@@ -1472,6 +1560,54 @@ mod tests {
             Some(("q1".into(), false, 10))
         );
         assert_eq!(s.pesan_jangkar(BUDI, true).unwrap(), None);
+    }
+
+    #[test]
+    fn panggilan_komunitas_dan_status_tersimpan() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut c = CatatanPanggilan {
+            call_id: "C1".into(),
+            peer: BUDI.into(),
+            ts: 100,
+            video: true,
+            status: StatusPanggilan::Masuk,
+        };
+        assert!(s.catat_panggilan(&c).unwrap());
+        c.status = StatusPanggilan::TakTerjawab;
+        assert!(s.catat_panggilan(&c).unwrap());
+        // Status tidak turun lagi ke "masuk".
+        c.status = StatusPanggilan::Masuk;
+        assert!(!s.catat_panggilan(&c).unwrap());
+        let log = s.load_panggilan(10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].status, StatusPanggilan::TakTerjawab);
+        assert!(log[0].video);
+
+        s.set_hierarki("k@g.us", None, true).unwrap();
+        s.set_hierarki("a@g.us", Some("k@g.us"), false).unwrap();
+        s.set_hierarki("b@g.us", None, false).unwrap();
+        assert_eq!(
+            s.load_komunitas().unwrap(),
+            vec![("k@g.us".to_owned(), vec!["a@g.us".to_owned()])]
+        );
+
+        // Pembaruan status tersimpan tetapi tidak tampil di daftar chat.
+        let mut st = pesan(BUDI, "s1", 50, "status saya", false);
+        st.message.chat_id = STATUS_JID.into();
+        s.insert_message(&st).unwrap();
+        assert!(s.load_chats().unwrap().iter().all(|c| c.id != STATUS_JID));
+        assert_eq!(s.load_messages(STATUS_JID, 10).unwrap().len(), 1);
+
+        // Logout menghapus semuanya, termasuk reaksi.
+        s.set_reaksi(BUDI, "s1", BUDI, "👍", 1).unwrap();
+        s.clear_all().unwrap();
+        assert!(s.load_panggilan(10).unwrap().is_empty());
+        assert!(s.load_komunitas().unwrap().is_empty());
+        let sisa: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM reactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sisa, 0);
     }
 
     #[test]

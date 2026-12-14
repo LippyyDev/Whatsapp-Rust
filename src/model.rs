@@ -300,6 +300,60 @@ pub fn ukuran_berkas(byte: u64) -> String {
     }
 }
 
+/// "Chat" khusus tempat pembaruan status disimpan (tidak tampil di daftar chat).
+pub const STATUS_JID: &str = "status@broadcast";
+
+/// Catatan satu panggilan di tab Panggilan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatatanPanggilan {
+    pub call_id: String,
+    /// JID lawan bicara.
+    pub peer: String,
+    pub ts: i64,
+    pub video: bool,
+    pub status: StatusPanggilan,
+}
+
+/// Nasib sebuah panggilan masuk. Urutan menentukan prioritas pembaruan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StatusPanggilan {
+    /// Sedang berdering / belum diketahui akhirnya.
+    Masuk = 0,
+    /// Dijawab di perangkat lain (ponsel).
+    Dijawab = 1,
+    Ditolak = 2,
+    TakTerjawab = 3,
+}
+
+impl StatusPanggilan {
+    pub fn from_code(c: i64) -> Self {
+        match c {
+            1 => Self::Dijawab,
+            2 => Self::Ditolak,
+            3 => Self::TakTerjawab,
+            _ => Self::Masuk,
+        }
+    }
+}
+
+/// Satu saluran (newsletter) yang diikuti.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saluran {
+    pub jid: String,
+    pub nama: String,
+    pub deskripsi: Option<String>,
+    pub pengikut: u64,
+}
+
+/// Satu kiriman di saluran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PesanSaluran {
+    pub id: u64,
+    pub ts: i64,
+    pub teks: String,
+    pub media: Option<InfoMedia>,
+}
+
 /// Teks pengganti untuk pesan yang dihapus.
 pub const TEKS_DIHAPUS_MASUK: &str = "Pesan ini telah dihapus";
 pub const TEKS_DIHAPUS_SAYA: &str = "Anda menghapus pesan ini";
