@@ -15,6 +15,7 @@ use eframe::egui::{
 
 use crate::avatar::{self, AvatarSlot, AvatarView};
 use crate::backend::Backend;
+use crate::bagian::{self, AksiBagian, Tab};
 use crate::chatview;
 use crate::chatview::AksiPesan;
 use crate::diag;
@@ -42,7 +43,7 @@ type GambarIkon = fn(&egui::Painter, Pos2, f32, Color32);
 
 const LEBAR_REL: f32 = 64.0;
 const TINGGI_BARIS_CHAT: f32 = 72.0;
-const RADIUS_AVATAR: f32 = 24.0;
+pub(crate) const RADIUS_AVATAR: f32 = 24.0;
 
 pub struct ObrolanApp {
     state: AppState,
@@ -76,6 +77,19 @@ pub struct ObrolanApp {
     dialog_hapus: Option<Vec<ChatMessage>>,
     /// Dialog teruskan yang sedang terbuka.
     dialog_teruskan: Option<DialogTeruskan>,
+    /// Tab rel kiri yang dibuka.
+    tab: Tab,
+    /// Tab yang datanya terakhir dimuat dari penyimpanan.
+    bagian_dimuat: Option<Tab>,
+    log_panggilan: Vec<crate::model::CatatanPanggilan>,
+    /// Pembaruan status tersimpan (disaring 24 jam saat ditampilkan).
+    status: Vec<ChatMessage>,
+    komunitas: Vec<(String, Vec<String>)>,
+    /// Status yang sedang dilihat: (pengirim, indeks).
+    status_dibuka: Option<(String, usize)>,
+    saluran_dibuka: Option<String>,
+    /// Daftar saluran sudah diminta ke backend pada sesi ini.
+    saluran_diminta: bool,
 }
 
 /// Isi dialog teruskan.
@@ -118,6 +132,14 @@ impl ObrolanApp {
             dipilih: None,
             dialog_hapus: None,
             dialog_teruskan: None,
+            tab: Tab::Chat,
+            bagian_dimuat: None,
+            log_panggilan: Vec::new(),
+            status: Vec::new(),
+            komunitas: Vec::new(),
+            status_dibuka: None,
+            saluran_dibuka: None,
+            saluran_diminta: false,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -150,6 +172,23 @@ impl ObrolanApp {
 
     pub fn set_confirm_logout(&mut self, tampil: bool) {
         self.confirm_logout = tampil;
+    }
+
+    /// Membuka tab rel kiri (dipakai pratinjau dan uji).
+    pub fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+    }
+
+    /// Membuka penampil status seorang pengirim (dipakai pratinjau dan uji).
+    pub fn buka_status(&mut self, pengirim: &str) {
+        self.tab = Tab::Status;
+        self.status_dibuka = Some((pengirim.to_owned(), 0));
+    }
+
+    /// Membuka sebuah saluran (dipakai pratinjau dan uji).
+    pub fn buka_saluran(&mut self, jid: &str) {
+        self.tab = Tab::Saluran;
+        self.saluran_dibuka = Some(jid.to_owned());
     }
 
     pub fn set_filter(&mut self, filter: ChatFilter) {
@@ -254,7 +293,10 @@ impl ObrolanApp {
         msg_id: String,
         hasil: HasilMedia,
     ) {
-        if self.state.open.as_ref().is_none_or(|o| o.id != chat_id) {
+        // Lampiran untuk chat yang sudah ditutup dibuang, kecuali status.
+        if chat_id != crate::model::STATUS_JID
+            && self.state.open.as_ref().is_none_or(|o| o.id != chat_id)
+        {
             return;
         }
         let slot = match hasil {
@@ -438,7 +480,8 @@ impl ObrolanApp {
     fn buka_chat_dengan(&mut self, jid: &str) {
         let id = self.state.names.nomor_jid(jid).unwrap_or(jid).to_owned();
         if !self.state.chats.iter().any(|c| c.id == id) {
-            if let Err(e) = lock_store(&self.store).ensure_chat(&id, ChatKind::Direct) {
+            let kind = ChatKind::from_jid(&id).unwrap_or(ChatKind::Direct);
+            if let Err(e) = lock_store(&self.store).ensure_chat(&id, kind) {
                 self.state
                     .apply(BackendEvent::Notice(format!("Chat tidak bisa dibuat: {e}")));
                 return;
@@ -794,6 +837,11 @@ impl ObrolanApp {
         self.logout_dialog(ui.ctx(), &pal);
         self.dialog_hapus_ui(ui.ctx(), &pal);
         self.dialog_teruskan_ui(ui.ctx(), &pal);
+        if let Some(p) = self.state.panggilan_masuk.clone()
+            && let Some(a) = bagian::panggilan_masuk(ui.ctx(), &pal, &self.state.names, &p)
+        {
+            self.jalankan_aksi_bagian(a);
+        }
     }
 
     // ---------------------------------------------------------------- penautan
@@ -1057,7 +1105,13 @@ impl ObrolanApp {
             .default_size(400.0)
             .size_range(300.0..=520.0)
             .frame(egui::Frame::new().fill(pal.list_bg))
-            .show(ui, |ui| self.chat_list(ui, pal, view));
+            .show(ui, |ui| self.daftar_kiri(ui, pal, view));
+        if self.tab != Tab::Chat {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(pal.chat_bg))
+                .show(ui, |ui| self.panel_kanan_bagian(ui, pal, view));
+            return;
+        }
         if self.state.open.is_some() {
             egui::Panel::top("header_chat")
                 .exact_size(60.0)
@@ -1085,6 +1139,168 @@ impl ObrolanApp {
             .show(ui, |ui| self.conversation(ui, pal, view));
     }
 
+    /// Isi panel daftar sesuai tab yang dibuka di rel.
+    fn daftar_kiri(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
+        self.muat_bagian();
+        let aksi = match self.tab {
+            Tab::Chat => {
+                self.chat_list(ui, pal, view);
+                None
+            }
+            Tab::Panggilan => {
+                bagian::daftar_panggilan(ui, pal, view, &self.state.names, &self.log_panggilan)
+            }
+            Tab::Status => {
+                let kelompok = bagian::kelompok_status(&self.status, format::now_secs());
+                bagian::daftar_status(
+                    ui,
+                    pal,
+                    view,
+                    &self.state.names,
+                    &kelompok,
+                    self.status_dibuka.as_ref().map(|(s, _)| s.as_str()),
+                )
+            }
+            Tab::Saluran => bagian::daftar_saluran(
+                ui,
+                pal,
+                view,
+                self.state.saluran.as_deref(),
+                self.state.can_send(),
+                self.saluran_dibuka.as_deref(),
+            ),
+            Tab::Komunitas => {
+                bagian::daftar_komunitas(ui, pal, view, &self.state.names, &self.komunitas)
+            }
+        };
+        if let Some(a) = aksi {
+            self.jalankan_aksi_bagian(a);
+        }
+    }
+
+    /// Panel kanan untuk tab selain Chat.
+    fn panel_kanan_bagian(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
+        match self.tab {
+            Tab::Status => {
+                let kelompok = bagian::kelompok_status(&self.status, format::now_secs());
+                let terbuka = self.status_dibuka.clone().and_then(|(s, i)| {
+                    kelompok
+                        .iter()
+                        .find(|(p, _)| *p == s)
+                        .map(|(_, d)| (d.clone(), i))
+                });
+                match terbuka {
+                    Some((daftar, i)) => {
+                        let i = i.min(daftar.len().saturating_sub(1));
+                        match bagian::penampil_status(ui, pal, view, &self.state.names, &daftar, i)
+                        {
+                            Some(0) => self.status_dibuka = None,
+                            Some(d) => {
+                                if let Some((_, idx)) = &mut self.status_dibuka {
+                                    *idx = (i as i64 + i64::from(d))
+                                        .clamp(0, daftar.len() as i64 - 1)
+                                        as usize;
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None => bagian::panel_kosong(
+                        ui,
+                        pal,
+                        ikon::STATUS,
+                        "Status",
+                        "Pilih kontak di kiri untuk melihat pembaruan statusnya.",
+                    ),
+                }
+            }
+            Tab::Saluran => {
+                let s = self.saluran_dibuka.as_ref().and_then(|j| {
+                    self.state
+                        .saluran
+                        .as_ref()
+                        .and_then(|d| d.iter().find(|s| s.jid == *j))
+                        .cloned()
+                });
+                match s {
+                    Some(s) => {
+                        let pesan = self.state.pesan_saluran.get(&s.jid).map(Vec::as_slice);
+                        bagian::isi_saluran(ui, pal, view, &s, pesan);
+                    }
+                    None => bagian::panel_kosong(
+                        ui,
+                        pal,
+                        ikon::SALURAN,
+                        "Saluran",
+                        "Pilih saluran di kiri untuk membaca kiriman terbarunya.",
+                    ),
+                }
+            }
+            Tab::Panggilan => bagian::panel_kosong(
+                ui,
+                pal,
+                ikon::TELEPON,
+                "Panggilan",
+                "Panggilan suara dan video dari Obrolan belum didukung; jawab di ponsel.",
+            ),
+            Tab::Komunitas => bagian::panel_kosong(
+                ui,
+                pal,
+                ikon::KOMUNITAS,
+                "Komunitas",
+                "Pilih grup komunitas di kiri untuk membuka chatnya.",
+            ),
+            Tab::Chat => {}
+        }
+    }
+
+    /// Memuat data tab dari penyimpanan saat tab dibuka atau datanya berubah.
+    fn muat_bagian(&mut self) {
+        let perlu = self.bagian_dimuat != Some(self.tab) || self.state.bagian_berubah;
+        if !perlu || self.tab == Tab::Chat {
+            return;
+        }
+        self.state.bagian_berubah = false;
+        self.bagian_dimuat = Some(self.tab);
+        let store = lock_store(&self.store);
+        match self.tab {
+            Tab::Panggilan => self.log_panggilan = store.load_panggilan(300).unwrap_or_default(),
+            Tab::Status => {
+                self.status = store
+                    .load_messages(crate::model::STATUS_JID, 500)
+                    .unwrap_or_default();
+            }
+            Tab::Komunitas => self.komunitas = store.load_komunitas().unwrap_or_default(),
+            Tab::Saluran | Tab::Chat => {}
+        }
+    }
+
+    fn jalankan_aksi_bagian(&mut self, aksi: AksiBagian) {
+        match aksi {
+            AksiBagian::BukaChat(jid) => {
+                self.tab = Tab::Chat;
+                self.buka_chat_dengan(&jid);
+            }
+            AksiBagian::BukaStatus(pengirim) => self.status_dibuka = Some((pengirim, 0)),
+            AksiBagian::BukaSaluran(jid) => {
+                if !self.state.pesan_saluran.contains_key(&jid) {
+                    self.command(Command::BukaSaluran { jid: jid.clone() });
+                }
+                self.saluran_dibuka = Some(jid);
+            }
+            AksiBagian::MuatSaluran => {
+                if !self.saluran_diminta {
+                    self.saluran_diminta = true;
+                    self.command(Command::MuatSaluran);
+                }
+            }
+            AksiBagian::TolakPanggilan(call_id) => {
+                self.state.panggilan_masuk = None;
+                self.command(Command::TolakPanggilan { call_id });
+            }
+        }
+    }
+
     /// Rel navigasi sempit di kiri: chat (aktif) dan keluar.
     fn rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let area = ui.max_rect();
@@ -1093,20 +1309,41 @@ impl ObrolanApp {
         let x = area.center().x;
         let kotak =
             |y: f32| egui::Rect::from_center_size(pos2(x, area.top() + y), vec2(44.0, 44.0));
-        let redup = pal.text_secondary.gamma_multiply(0.6);
 
-        // Tab Chat: satu-satunya yang berfungsi, jadi selalu aktif.
+        // Tab Chat.
         let chat = kotak(38.0);
-        ui.painter().rect_filled(chat, 22.0, pal.row_selected);
-        icons::chat(
-            ui.painter(),
-            chat.center(),
-            24.0,
-            pal.text,
-            pal.row_selected,
-        );
-        ui.interact(chat, egui::Id::unique(("rel", "chat")), Sense::hover())
-            .on_hover_text("Chat");
+        let resp_chat = ui.interact(chat, egui::Id::unique(("rel", "chat")), Sense::click());
+        let chat_aktif = self.tab == Tab::Chat && !self.state.lihat_arsip;
+        if chat_aktif {
+            ui.painter().rect_filled(chat, 22.0, pal.row_selected);
+        } else if resp_chat.hovered() {
+            ui.painter().rect_filled(chat, 22.0, pal.row_hover);
+        }
+        if chat_aktif {
+            icons::chat(
+                ui.painter(),
+                chat.center(),
+                24.0,
+                pal.text,
+                pal.row_selected,
+            );
+        } else {
+            ui.painter().text(
+                chat.center(),
+                Align2::CENTER_CENTER,
+                ikon::CHAT,
+                egui::FontId::new(24.0, theme::ikon_family()),
+                pal.text_secondary,
+            );
+        }
+        if resp_chat
+            .on_hover_text("Chat")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.tab = Tab::Chat;
+            self.state.lihat_arsip = false;
+        }
         if belum_dibaca > 0 {
             badge(
                 ui.painter(),
@@ -1116,34 +1353,58 @@ impl ObrolanApp {
             );
         }
 
-        // Tab lain belum ada di aplikasi ini: tampil redup agar susunannya sama
-        // dengan WhatsApp, dan tooltip-nya jujur.
-        let tab_lain: [(&str, GambarIkon, f32); 4] = [
-            ("Panggilan", icons::phone, 86.0),
-            ("Status", icons::status_ring, 134.0),
-            ("Saluran", icons::channels, 182.0),
-            ("Komunitas", icons::people, 230.0),
+        let tab_lain: [(Tab, &str, GambarIkon, f32); 4] = [
+            (Tab::Panggilan, "Panggilan", icons::phone, 86.0),
+            (Tab::Status, "Status", icons::status_ring, 134.0),
+            (Tab::Saluran, "Saluran", icons::channels, 182.0),
+            (Tab::Komunitas, "Komunitas", icons::people, 230.0),
         ];
+        for (tab, nama, gambar, y) in tab_lain {
+            let r = kotak(y);
+            let resp = ui
+                .interact(r, egui::Id::unique(("rel", nama)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if self.tab == tab {
+                ui.painter().rect_filled(r, 22.0, pal.row_selected);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, 22.0, pal.row_hover);
+            }
+            let warna = if self.tab == tab {
+                pal.text
+            } else {
+                pal.text_secondary
+            };
+            gambar(ui.painter(), r.center(), 24.0, warna);
+            if resp.on_hover_text(nama).clicked() {
+                self.tab = tab;
+            }
+        }
         // Tab Diarsipkan: membuka daftar chat yang diarsipkan.
         let arsip = kotak(308.0);
         let resp_arsip = ui.interact(arsip, egui::Id::unique(("rel", "arsip")), Sense::click());
-        if self.state.lihat_arsip {
+        let arsip_aktif = self.tab == Tab::Chat && self.state.lihat_arsip;
+        if arsip_aktif {
             ui.painter().rect_filled(arsip, 22.0, pal.row_selected);
         } else if resp_arsip.hovered() {
             ui.painter().rect_filled(arsip, 22.0, pal.row_hover);
         }
-        icons::archive(ui.painter(), arsip.center(), 24.0, pal.text_secondary);
-        if resp_arsip.on_hover_text("Diarsipkan").clicked() {
-            self.state.lihat_arsip = !self.state.lihat_arsip;
-        }
-        for (nama, gambar, y) in tab_lain {
-            let r = kotak(y);
-            let resp = ui.interact(r, egui::Id::unique(("rel", nama)), Sense::hover());
-            if resp.hovered() {
-                ui.painter().rect_filled(r, 22.0, pal.row_hover);
-            }
-            gambar(ui.painter(), r.center(), 24.0, redup);
-            resp.on_hover_text(format!("{nama}: belum tersedia di Obrolan"));
+        icons::archive(
+            ui.painter(),
+            arsip.center(),
+            24.0,
+            if arsip_aktif {
+                pal.text
+            } else {
+                pal.text_secondary
+            },
+        );
+        if resp_arsip
+            .on_hover_text("Diarsipkan")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.tab = Tab::Chat;
+            self.state.lihat_arsip = !arsip_aktif;
         }
         // Garis pemisah antara tab utama dan arsip, seperti di WhatsApp.
         let y_garis = area.top() + 268.0;
@@ -2268,7 +2529,7 @@ fn buka_folder(path: &Path) {
 }
 
 /// Teks satu baris yang dipotong dengan "…" bila melebihi lebar.
-fn satu_baris(
+pub(crate) fn satu_baris(
     ui: &egui::Ui,
     teks: &str,
     font: egui::FontId,

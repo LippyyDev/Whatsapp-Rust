@@ -14,7 +14,7 @@ Keterangan status:
 
 Kolom "Pustaka" merujuk ke `whatsapp-rust` 0.8: ✔ ada API-nya, ✖ tidak ada.
 
-Terakhir diperbarui bersama commit yang menambahkan reaksi dan menu pesan.
+Terakhir diperbarui bersama commit yang mengaktifkan tab Panggilan, Status, Saluran, dan Komunitas.
 
 ## 1. Akun dan koneksi
 
@@ -47,6 +47,7 @@ Terakhir diperbarui bersama commit yang menambahkan reaksi dan menu pesan.
 | Hapus chat, kosongkan chat | ❌ | ✔ `delete_chat`, `clear_chat` | |
 | Kunci chat | ❌ | ✔ `lock_chat` | |
 | Indikator "sedang mengetik…" | ❌ | ✔ `ChatPresence` | Tahap berikutnya. |
+| Hapus chat, kosongkan chat (menu) | ❌ | ✔ | |
 
 ## 3. Percakapan dan pesan
 
@@ -57,25 +58,28 @@ Terakhir diperbarui bersama commit yang menambahkan reaksi dan menu pesan.
 | Tautan bisa diklik | ✅ | — | |
 | Pratinjau tautan (judul + gambar) | ❌ | ✔ `ExtendedTextMessage` | |
 | Emoji berwarna | ✅ | — | Font Segoe UI Emoji. Urutan ZWJ (keluarga, warna kulit) dan bendera belum digabung menjadi satu gambar. |
-| Pemilih emoji | ❌ | — | |
+| Pemilih emoji | ✅ | — | Di kotak ketik dan tombol "+" pada reaksi. |
 | Centang: terkirim, sampai, dibaca (biru) | ✅ | ✔ | |
 | Mengirim tanda "dibaca" ke pengirim | ✅ | ✔ `mark_as_read` | Saat chat dibuka. |
 | Balasan dengan kutipan (tampil) | ✅ | ✔ | |
 | Membalas dengan kutipan (kirim) | ✅ | ✔ `build_quote_context` | Klik kanan pesan → Balas; Esc membatalkan. |
 | Pesan diteruskan (tampil) | ✅ | ✔ | |
-| Meneruskan pesan (kirim) | ❌ | ✔ `forward_message` | |
+| Meneruskan pesan (kirim) | ✅ | ✔ `forward_message` | Dialog pilih chat; lampiran diteruskan tanpa unggah ulang. |
 | Pesan diedit (tampil) | ✅ | ✔ | |
 | Mengedit pesan sendiri | ✅ | ✔ `edit_message` | Pesan teks, dalam 15 menit. |
 | Pesan dihapus untuk semua (tampil) | ✅ | ✔ | |
 | Menghapus pesan (untuk saya / semua) | ✅ | ✔ `revoke_message`, `delete_message_for_me` | Untuk semua: pesan sendiri, ± 2 hari. |
 | Reaksi emoji (tampil dan kirim) | ✅ | ✔ `send_reaction` | Pil reaksi di bawah gelembung (arahkan kursor untuk melihat siapa); 6 reaksi cepat di menu klik kanan. Reaksi dari riwayat lama belum ikut. |
-| Bintangi pesan | ❌ | ✔ `star_message` | |
+| Bintangi pesan | ✅ | ✔ `star_message` | Bintang tampil di gelembung; ikut ke ponsel. Daftar "Pesan berbintang" belum ada. |
 | Sematkan pesan | ❌ | ✔ `pin_message` | |
 | Salin teks pesan | ✅ | — | Klik kanan → Salin, atau seleksi teks. |
-| Mention `@nama` | 🟡 | ✔ `mentioned_jid` | Teks tampil, belum disorot. |
+| Mention `@nama` | ✅ | ✔ `mentioned_jid` | `@angka` tampil sebagai `@Nama` berwarna; menyebut orang saat mengetik belum ada. |
 | Pesan sementara (disappearing) | 🟡 | ✔ | Pesan tampil; pengaturan timer belum ada. |
 | Pesan sekali lihat | ❌ | ✔ | |
-| Muat pesan lebih lama saat menggulir | ❌ | ✔ `fetch_message_history` | Saat ini 500 pesan terakhir per chat. |
+| Muat pesan lebih lama dari ponsel | ✅ | ✔ `fetch_message_history` | Tombol di atas percakapan dan menu ⋮; "Perbarui pesan dari ponsel" melengkapi foto/stiker/kutipan pesan lama. |
+| Menu pesan lewat panah ⌄ saat kursor di atas pesan | ✅ | — | Juga tombol emoji di samping gelembung dan klik kanan. |
+| Pilih banyak pesan | ✅ | — | Salin, teruskan, bintangi, hapus. |
+| Balas secara pribadi / kirim pesan ke anggota grup | ✅ | — | |
 | Cari di dalam chat | ❌ | — | |
 
 ## 4. Lampiran
@@ -102,16 +106,16 @@ Terakhir diperbarui bersama commit yang menambahkan reaksi dan menu pesan.
 | Info grup (anggota, admin, deskripsi) | ❌ | ✔ `fetch_metadata` | |
 | Buat grup, tambah/keluarkan anggota, keluar grup | ❌ | ✔ | |
 | Tautan undangan | ❌ | ✔ | |
-| Komunitas | ❌ | ✔ `community()` | Ikon di rel masih redup. |
+| Komunitas | ✅ | ✔ `community()` | Tab Komunitas: komunitas dan grupnya dari daftar grup; klik untuk membuka chat. |
 
 ## 6. Status, saluran, panggilan
 
 | Fitur | Status | Pustaka | Catatan |
 |---|---|---|---|
-| Melihat status kontak | ❌ | ✔ (pesan `status@broadcast`) | Ikon di rel masih redup. |
+| Melihat status kontak | ✅ | ✔ (pesan `status@broadcast`) | Tab Status: daftar 24 jam terakhir dan penampil (teks berwarna, foto). Status dari sebelum versi ini tidak ada. |
 | Membuat status | ❌ | ✔ `status()` | |
-| Saluran (channels) | ❌ | ✔ `newsletter()` | Ikon di rel masih redup. |
-| Notifikasi panggilan masuk + tolak | ❌ | ✔ `IncomingCall`, `voip().reject` | Bisa dibuat. |
+| Saluran (channels) | 🟡 | ✔ `newsletter()` | Tab Saluran: daftar yang diikuti dan 40 kiriman terbaru (hanya baca, gambar kecil). |
+| Notifikasi panggilan masuk + tolak | ✅ | ✔ `IncomingCall`, `voip().reject_call` | Kotak di atas jendela dengan tombol Tolak; tab Panggilan mencatat masuk/tak terjawab/ditolak. |
 | Panggilan suara/video | ⛔ | 🟡 fitur `voip` eksperimental | Belum layak untuk aplikasi ini. |
 
 ## 7. Aplikasi desktop

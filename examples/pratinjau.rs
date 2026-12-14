@@ -376,6 +376,63 @@ fn data_contoh() -> SharedStore {
     ];
     store.insert_batch(&media).unwrap();
     store.offer_name(RINA, "Rina", NameSource::Resmi).unwrap();
+    // Contoh tab lain: panggilan, status, komunitas.
+    use obrolan::model::{CatatanPanggilan, STATUS_JID, StatusPanggilan};
+    for (i, (peer, status, video)) in [
+        (BUDI, StatusPanggilan::TakTerjawab, false),
+        (RINA, StatusPanggilan::Dijawab, true),
+        (
+            "62822000222@s.whatsapp.net",
+            StatusPanggilan::Ditolak,
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .catat_panggilan(&CatatanPanggilan {
+                call_id: format!("C{i}"),
+                peer: peer.into(),
+                ts: sekarang - (i as i64 + 1) * 3 * h,
+                video,
+                status,
+            })
+            .unwrap();
+    }
+    let mut st = Vec::new();
+    for (id, dari, menit, teks) in [
+        ("s1", RINA, 90, "Liburan dimulai! ☀️🌴"),
+        ("s2", RINA, 30, "Sampai jumpa minggu depan 👋"),
+        ("s3", BUDI, 200, "Kerja kerja kerja 💻"),
+    ] {
+        let mut m = pesan(RINA, id, dari, None, sekarang - menit * m, teks, false);
+        m.message.chat_id = STATUS_JID.into();
+        m.read = true;
+        st.push(m);
+    }
+    store.insert_batch(&st).unwrap();
+    store
+        .set_hierarki("120363000000000009@g.us", None, true)
+        .unwrap();
+    store
+        .set_hierarki(
+            "120363000000000002@g.us",
+            Some("120363000000000009@g.us"),
+            false,
+        )
+        .unwrap();
+    store
+        .set_hierarki(GRUP, Some("120363000000000009@g.us"), false)
+        .unwrap();
+    store
+        .offer_name(
+            "120363000000000009@g.us",
+            "Warga Perumahan Asri",
+            NameSource::Resmi,
+        )
+        .unwrap();
+
     // Reaksi contoh pada beberapa pesan.
     store.set_reaksi(RINA, "r1", "me", "😍", sekarang).unwrap();
     store.set_reaksi(RINA, "r1", RINA, "🔥", sekarang).unwrap();
@@ -472,6 +529,45 @@ fn main() -> eframe::Result {
                     match other {
                         "chat" => app.open_chat_by_id(BUDI),
                         "grup" => app.open_chat_by_id(GRUP),
+                        "panggilan" => app.set_tab(obrolan::bagian::Tab::Panggilan),
+                        "komunitas" => app.set_tab(obrolan::bagian::Tab::Komunitas),
+                        "status" => app.buka_status(RINA),
+                        "saluran" => {
+                            use obrolan::model::{PesanSaluran, Saluran};
+                            let jid = "120363111111111111@newsletter".to_owned();
+                            app.apply_event(BackendEvent::DaftarSaluran(vec![
+                                Saluran {
+                                    jid: jid.clone(),
+                                    nama: "Info Kampus".into(),
+                                    deskripsi: Some("Pengumuman resmi kampus".into()),
+                                    pengikut: 12_400,
+                                },
+                                Saluran {
+                                    jid: "120363222222222222@newsletter".into(),
+                                    nama: "Resep Harian".into(),
+                                    deskripsi: None,
+                                    pengikut: 3_400_000,
+                                },
+                            ]));
+                            app.apply_event(BackendEvent::PesanSaluran {
+                                jid: jid.clone(),
+                                pesan: vec![
+                                    PesanSaluran {
+                                        id: 1,
+                                        ts: chrono::Utc::now().timestamp() - 7200,
+                                        teks: "*Pendaftaran semester baru* dibuka hari ini sampai 20 Desember.".into(),
+                                        media: None,
+                                    },
+                                    PesanSaluran {
+                                        id: 2,
+                                        ts: chrono::Utc::now().timestamp() - 600,
+                                        teks: "Jadwal ujian sudah bisa diunduh di portal akademik 📄".into(),
+                                        media: None,
+                                    },
+                                ],
+                            });
+                            app.buka_saluran(&jid);
+                        }
                         "balas" => {
                             app.open_chat_by_id(BUDI);
                             let m = obrolan::model::ChatMessage {

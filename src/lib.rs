@@ -11,6 +11,7 @@
 pub mod app;
 pub mod avatar;
 pub mod backend;
+pub mod bagian;
 pub mod chatview;
 pub mod convert;
 pub mod diag;
