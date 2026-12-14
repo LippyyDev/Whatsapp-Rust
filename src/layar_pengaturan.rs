@@ -63,7 +63,7 @@ const BAGIAN: [(BagianPengaturan, char, &str, &str); 5] = [
         BagianPengaturan::Bantuan,
         ikon::BANTUAN,
         "Bantuan",
-        "Tentang Obrolan, risiko akun",
+        "Tentang RustWA, risiko akun",
     ),
 ];
 
@@ -356,7 +356,7 @@ pub fn panel(
                                 aksi = Some(AksiPengaturan::LokalBerubah);
                             }
                         });
-                        ui.label(RichText::new("Chat yang dibisukan tidak memunculkan notifikasi. Notifikasi tidak muncul saat jendela Obrolan sedang aktif.").size(12.0).color(pal.text_secondary));
+                        ui.label(RichText::new("Chat yang dibisukan tidak memunculkan notifikasi. Notifikasi tidak muncul saat jendela RustWA sedang aktif.").size(12.0).color(pal.text_secondary));
                     });
                 }
                 BagianPengaturan::Penyimpanan => {
@@ -383,7 +383,7 @@ pub fn panel(
                 BagianPengaturan::Bantuan => {
                     judul_panel(ui, pal, "Bantuan");
                     kartu(ui, pal, |ui| {
-                        ui.label(RichText::new(format!("Obrolan {}", env!("CARGO_PKG_VERSION"))).font(theme::font_semibold(15.0)).color(pal.text));
+                        ui.label(RichText::new(format!("RustWA {} (beta)", env!("CARGO_PKG_VERSION"))).font(theme::font_semibold(15.0)).color(pal.text));
                         ui.label(RichText::new("Klien WhatsApp Desktop tidak resmi untuk belajar, ditulis dengan Rust (egui) di atas pustaka whatsapp-rust. Tidak berafiliasi dengan WhatsApp atau Meta.").size(13.0).color(pal.text_secondary));
                     });
                     ui.add_space(10.0);

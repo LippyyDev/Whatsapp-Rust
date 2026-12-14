@@ -1,15 +1,15 @@
-# Audit fitur: WhatsApp Desktop vs Obrolan
+# Audit fitur: WhatsApp Desktop vs RustWA
 
-Dokumen ini membandingkan fitur WhatsApp Desktop (Windows) dengan Obrolan,
+Dokumen ini membandingkan fitur WhatsApp Desktop (Windows) dengan RustWA,
 fitur demi fitur, lalu mencatat apakah pustaka `whatsapp-rust` 0.8 sudah
 menyediakan API-nya. Tujuannya supaya jelas apa yang sudah jalan, apa yang
 belum, dan apa yang memang tidak mungkin dari klien tidak resmi.
 
 Keterangan status:
 
-- ✅ **Ada**: sudah berfungsi di Obrolan.
+- ✅ **Ada**: sudah berfungsi di RustWA.
 - 🟡 **Sebagian**: ada, tetapi belum selengkap WhatsApp.
-- ❌ **Belum**: belum dibuat di Obrolan.
+- ❌ **Belum**: belum dibuat di RustWA.
 - ⛔ **Tidak bisa**: tidak tersedia untuk perangkat tertaut, atau pustaka belum mendukung.
 
 Kolom "Pustaka" merujuk ke `whatsapp-rust` 0.8: ✔ ada API-nya, ✖ tidak ada.
@@ -22,7 +22,7 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 |---|---|---|---|
 | Tautkan dengan kode QR | ✅ | ✔ | QR di jendela, diperbarui otomatis. |
 | Tautkan dengan nomor telepon (kode 8 karakter) | ❌ | ✔ `PairingCode` | Tahap berikutnya. |
-| Sesi tersimpan, sambung ulang otomatis | ✅ | ✔ | `sesi.db` di `%APPDATA%\Obrolan`. |
+| Sesi tersimpan, sambung ulang otomatis | ✅ | ✔ | `sesi.db` di `%APPDATA%\RustWA`. |
 | Keluar (logout) dan hapus data lokal | ✅ | ✔ | Sesi, riwayat, foto, dan lampiran dihapus. |
 | Banyak akun dalam satu jendela | ❌ | ✔ (satu klien per akun) | Butuh pemilih akun. |
 | Kunci aplikasi (PIN/sandi) | ❌ | — | Fitur lokal; tahap berikutnya. |
@@ -138,7 +138,7 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 Proyek lain yang dipakai sebagai pembanding fitur (bukan sumber kode):
 
 - **ZapFast** ([crmne/zapfast](https://github.com/crmne/zapfast), MIT):
-  klien egui di atas `whatsapp-rust`, sama seperti Obrolan. README-nya
+  klien egui di atas `whatsapp-rust`, sama seperti RustWA. README-nya
   menyebut balasan, edit, reaksi, teruskan, kirim foto/berkas/stiker/GIF/
   polling/pesan suara, pemutaran video dan pesan suara di dalam aplikasi,
   memuat riwayat lama saat menggulir, ekspor riwayat, beberapa akun, kunci
@@ -152,7 +152,7 @@ Proyek lain yang dipakai sebagai pembanding fitur (bukan sumber kode):
 
 ## Dibandingkan ZapFast
 
-Fitur ZapFast yang sudah ada di Obrolan: balasan, edit, reaksi, teruskan,
+Fitur ZapFast yang sudah ada di RustWA: balasan, edit, reaksi, teruskan,
 kirim foto/berkas, memuat riwayat lama dari ponsel, notifikasi, tema
 terang/gelap/sistem, bahasa Indonesia. Yang belum: memutar video, GIF,
 stiker bergerak, dan pesan suara di dalam aplikasi; merekam dan mengirim

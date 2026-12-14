@@ -122,7 +122,7 @@ pub fn mulai_jejak() {
 /// waktu, tidak ada isi pesan.
 pub fn catat_jejak(baris: impl Into<String>) {
     let baris = baris.into();
-    log::info!(target: "obrolan::net", "{baris}");
+    log::info!(target: "rustwa::net", "{baris}");
     let mut jejak = JEJAK.lock().unwrap_or_else(PoisonError::into_inner);
     jejak.push(baris);
     if jejak.len() > MAKS_JEJAK {
@@ -246,7 +246,7 @@ mod tests {
         // Bukan dari pustaka, atau bukan galat koneksi: diabaikan.
         rekam(
             Level::Error,
-            "obrolan::backend",
+            "rustwa::backend",
             "Failed to connect: x. Will retry...",
         );
         rekam(Level::Error, "whatsapp_rust::client", "hal lain yang rusak");

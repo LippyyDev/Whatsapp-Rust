@@ -1,4 +1,4 @@
-//! Titik masuk aplikasi desktop Obrolan.
+//! Titik masuk aplikasi desktop RustWA.
 
 // Di Windows, build rilis berjalan tanpa jendela konsol.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -6,17 +6,17 @@
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use obrolan::app::{IKON_RGBA, IKON_UKURAN, ObrolanApp};
-use obrolan::backend::{Backend, Waker};
-use obrolan::diag;
-use obrolan::paths::DataDirs;
-use obrolan::store::{SharedStore, Store};
+use rustwa::app::{IKON_RGBA, IKON_UKURAN, RustWaApp};
+use rustwa::backend::{Backend, Waker};
+use rustwa::diag;
+use rustwa::paths::DataDirs;
+use rustwa::store::{SharedStore, Store};
 
 fn main() {
     // Untuk pemeriksaan otomatis (CI): cukup membuktikan program bisa dimulai.
     // Tidak membuka jendela, folder data, maupun koneksi jaringan.
     if std::env::args().any(|a| a == "--versi" || a == "--version") {
-        println!("obrolan {}", env!("CARGO_PKG_VERSION"));
+        println!("rustwa {}", env!("CARGO_PKG_VERSION"));
         return;
     }
 
@@ -35,7 +35,7 @@ fn main() {
         return;
     }
     mulai_log(&dirs);
-    log::info!("Obrolan {} dimulai", env!("CARGO_PKG_VERSION"));
+    log::info!("RustWA {} dimulai", env!("CARGO_PKG_VERSION"));
 
     // Riwayat pesan dibuka di sini; sesi WhatsApp dibuka oleh backend.
     let (store, galat_awal) = match Store::open(&dirs.history_db()) {
@@ -66,7 +66,7 @@ fn main() {
     };
     let opsi = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Obrolan")
+            .with_title("RustWA")
             .with_inner_size([1040.0, 700.0])
             .with_min_inner_size([760.0, 480.0])
             .with_icon(Arc::new(ikon)),
@@ -76,10 +76,10 @@ fn main() {
     let dirs_app = dirs.clone();
     let dirs_app_root = dirs.root().to_path_buf();
     let hasil = eframe::run_native(
-        "Obrolan",
+        "RustWA",
         opsi,
         Box::new(move |cc| {
-            ObrolanApp::setup(&cc.egui_ctx);
+            RustWaApp::setup(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
             let waker: Waker = Arc::new(move || ctx.request_repaint());
             let backend = match Backend::spawn(dirs_app, store.clone(), waker) {
@@ -94,7 +94,7 @@ fn main() {
                     .is_none()
                     .then(|| "Proses latar belakang tidak bisa dimulai.".to_owned())
             });
-            let mut app = ObrolanApp::new(store, backend, galat);
+            let mut app = RustWaApp::new(store, backend, galat);
             app.set_data_dir(dirs_app_root);
             Ok(Box::new(app))
         }),
@@ -109,19 +109,19 @@ fn main() {
     }
 }
 
-/// Log ke berkas `obrolan.log` di folder data (konsol tidak ada di Windows).
+/// Log ke berkas `rustwa.log` di folder data (konsol tidak ada di Windows).
 /// Berkas lama dipangkas bila terlalu besar. Sengaja hanya `warn` untuk
 /// pustaka lain dan `info` untuk aplikasi ini.
 fn mulai_log(dirs: &DataDirs) {
-    let path = dirs.root().join("obrolan.log");
+    let path = dirs.root().join("rustwa.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
         let _ = std::fs::remove_file(&path);
     }
     let mut builder = env_logger::Builder::new();
-    builder.parse_filters(&std::env::var("OBROLAN_LOG").unwrap_or_else(|_| {
+    builder.parse_filters(&std::env::var("RUSTWA_LOG").unwrap_or_else(|_| {
         // Pustaka lain hanya peringatan/galat; untuk koneksi, jeda mencoba ulang
         // dari modul lifecycle juga dicatat karena membantu mendiagnosis.
-        "warn,obrolan=info,whatsapp_rust::client::lifecycle=info".to_owned()
+        "warn,rustwa=info,whatsapp_rust::client::lifecycle=info".to_owned()
     }));
     if let Ok(file) = std::fs::OpenOptions::new()
         .create(true)
@@ -139,9 +139,9 @@ fn mulai_log(dirs: &DataDirs) {
 /// Menampilkan galat fatal ke pengguna. Di Windows memakai kotak pesan karena
 /// build rilis tidak punya konsol; di tempat lain mencetak ke stderr.
 fn tampilkan_galat(pesan: &str) {
-    eprintln!("Obrolan: {pesan}");
+    eprintln!("RustWA: {pesan}");
     #[cfg(windows)]
-    kotak_pesan_windows("Obrolan", pesan);
+    kotak_pesan_windows("RustWA", pesan);
 }
 
 #[cfg(windows)]

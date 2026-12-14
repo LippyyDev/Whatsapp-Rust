@@ -55,11 +55,11 @@ impl Backend {
             waker,
         };
         let thread = std::thread::Builder::new()
-            .name("obrolan-backend".into())
+            .name("rustwa-backend".into())
             .spawn(move || {
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
-                    .thread_name("obrolan-tokio")
+                    .thread_name("rustwa-tokio")
                     .enable_all()
                     .build();
                 match runtime {
@@ -1330,7 +1330,7 @@ async fn unduh_media_inti(
             db(&shared.store, move |s| s.media_proto(&c, &m))
                 .await?
                 .ok_or_else(|| {
-                    "Lampiran ini tidak bisa diunduh: pesan tersimpan sebelum Obrolan \
+                    "Lampiran ini tidak bisa diunduh: pesan tersimpan sebelum RustWA \
                      mendukung lampiran. Pakai ⋮ → Perbarui pesan dari ponsel."
                         .to_owned()
                 })?

@@ -159,15 +159,11 @@ pub fn daftar_panggilan(
     catatan(
         ui,
         pal,
-        "Obrolan mencatat panggilan masuk dan bisa menolaknya, tetapi belum bisa \
+        "RustWA mencatat panggilan masuk dan bisa menolaknya, tetapi belum bisa \
          melakukan atau menjawab panggilan suara/video. Jawab di ponsel.",
     );
     if log.is_empty() {
-        catatan(
-            ui,
-            pal,
-            "Belum ada catatan panggilan sejak Obrolan dipakai.",
-        );
+        catatan(ui, pal, "Belum ada catatan panggilan sejak RustWA dipakai.");
         return None;
     }
     ui.add_space(4.0);
@@ -325,7 +321,7 @@ pub fn daftar_status(
             ui,
             pal,
             "Belum ada pembaruan status dalam 24 jam terakhir. Status kontak yang \
-             masuk saat Obrolan tersambung akan tampil di sini.",
+             masuk saat RustWA tersambung akan tampil di sini.",
         );
         return None;
     }
@@ -935,7 +931,7 @@ pub fn isi_saluran(
                     ui.vertical_centered(|ui| {
                         ui.label(
                             RichText::new(
-                                "Reaksi dan balasan ke saluran belum tersedia di Obrolan.",
+                                "Reaksi dan balasan ke saluran belum tersedia di RustWA.",
                             )
                             .size(12.0)
                             .italics()

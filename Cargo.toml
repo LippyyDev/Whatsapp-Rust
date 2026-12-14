@@ -1,9 +1,14 @@
 [package]
-name = "obrolan"
+name = "rustwa"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Klien desktop WhatsApp tidak resmi untuk belajar, ditulis dalam Rust"
+description = "RustWA: klien WhatsApp Desktop tidak resmi untuk Windows, ditulis dalam Rust (egui)"
+authors = ["LippyyDev"]
+repository = "https://github.com/LippyyDev/Whatsapp-Rust"
+readme = "README.md"
+keywords = ["whatsapp", "egui", "desktop", "chat", "windows"]
+categories = ["gui"]
 publish = false
 build = "build.rs"
 

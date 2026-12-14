@@ -1,156 +1,182 @@
-# Obrolan
+<div align="center">
 
-<img src="assets/icon.png" alt="Ikon Obrolan" width="96" align="right">
+<img src="assets/icon.png" width="128" alt="Ikon RustWA">
 
-Klien desktop WhatsApp **tidak resmi** untuk Windows, ditulis dalam Rust. Ini proyek belajar: antarmukanya digambar sendiri (egui), bukan pembungkus `web.whatsapp.com`, dan protokolnya dijalankan oleh pustaka [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust).
+# RustWA
 
-Tampilannya sengaja dibuat mirip WhatsApp Desktop (tata letak dan warna tema gelap/terang), tetapi nama, ikon, dan seluruh kodenya milik proyek ini. Proyek ini **bukan produk WhatsApp atau Meta** dan tidak berafiliasi dengan keduanya.
+**Klien WhatsApp Desktop tidak resmi untuk Windows, ditulis dengan Rust.**
+Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
 
-| Chat | Penautan QR |
-| --- | --- |
-| ![Pratinjau chat](docs/pratinjau-chat.png) | ![Pratinjau penautan](docs/pratinjau-qr.png) |
+[![Windows](https://github.com/LippyyDev/Whatsapp-Rust/actions/workflows/windows.yml/badge.svg)](https://github.com/LippyyDev/Whatsapp-Rust/actions/workflows/windows.yml)
+![Status](https://img.shields.io/badge/status-beta-orange)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6)
+![Rust](https://img.shields.io/badge/Rust-1.95%2B%20%C2%B7%20edition%202024-B7410E)
+![UI](https://img.shields.io/badge/UI-egui%20%2B%20wgpu-25D366)
 
-> Gambar di atas adalah pratinjau dengan **data contoh** (bukan akun nyata), dirender di Linux lewat `cargo run --example pratinjau`. Tampilan di Windows memakai font Segoe UI bila tersedia sehingga akan sedikit berbeda.
+</div>
 
-## Peringatan penting
+> [!WARNING]
+> RustWA adalah **proyek belajar** dan **tidak berafiliasi** dengan WhatsApp atau Meta. Memakai klien tidak resmi bisa melanggar ketentuan WhatsApp dan **berisiko akun dibatasi atau diblokir**. Gunakan nomor cadangan dan tanggung risikonya sendiri.
 
-- **Risiko akun diblokir.** Klien tidak resmi melanggar ketentuan layanan WhatsApp. Akun yang dipakai bisa dibatasi atau ditangguhkan, kapan saja, tanpa peringatan. **Pakai nomor cadangan**, bukan nomor utama Anda.
-- **Database sesi berisi kunci akun** (`sesi.db`). Siapa pun yang memegang berkas itu bisa bertindak sebagai perangkat Anda. Jangan dibagikan, jangan di-commit, jangan dikirim ke siapa pun.
-- **Riwayat pesan disimpan tanpa enkripsi** di komputer ini (`riwayat.db`). Perlakukan seperti data pribadi. Tombol logout menghapusnya.
-- Proyek ini belum pernah diuji dengan akun WhatsApp sungguhan oleh pembuatnya (lihat [Status pengujian](#status-pengujian)). Anda yang pertama mencoba, dengan risikonya sendiri.
+<p align="center">
+  <img src="docs/screenshots/chat.png" width="49%" alt="Percakapan">
+  <img src="docs/screenshots/grup.png" width="49%" alt="Grup">
+  <img src="docs/screenshots/lampiran.png" width="49%" alt="Lampiran">
+  <img src="docs/screenshots/status.png" width="49%" alt="Status">
+  <img src="docs/screenshots/saluran.png" width="49%" alt="Saluran">
+  <img src="docs/screenshots/pengaturan.png" width="49%" alt="Pengaturan">
+</p>
 
-## Fitur (MVP)
+## Daftar isi
 
-- **Tautkan lewat QR**: kode QR tampil di jendela aplikasi. Sesi disimpan di SQLite lokal dan tersambung otomatis saat aplikasi dibuka lagi.
-- **Daftar chat** dari pesan masuk dan dari sinkronisasi riwayat ponsel (didukung pustaka lewat event `HistorySync`), dengan nama kontak atau subjek grup bila tersedia. Ada pencarian dan filter *Semua / Belum dibaca / Grup*. Semua grup yang Anda ikuti ikut terdaftar.
-- **Baca pesan** di chat pribadi dan grup (500 pesan terakhir per chat), dengan tampilan ala WhatsApp: balasan yang mengutip pesan asalnya, label *Diteruskan*, penanda *Diedit*, pesan yang dihapus ("Pesan ini telah dihapus"), format `*tebal*` `_miring_` `~coret~` `` `mono` ``, tautan hijau yang bisa diklik, dan emoji berwarna. Edit dan hapus dari pengirim ikut diterapkan.
-- **Lampiran**: foto dan stiker diunduh otomatis lalu tampil di chat (klik foto untuk membuka ukuran penuh). Video, GIF, dokumen, dan pesan suara tampil dengan gambar kecil, durasi, atau nama berkas; klik untuk mengunduh dan membukanya dengan aplikasi bawaan Windows. Lokasi (klik membuka Google Maps), kartu kontak, dan polling (pertanyaan dan pilihan) juga tampil.
-- **Nama dan nomor**: kontak tersimpan tampil dengan namanya; yang bukan kontak tampil dengan nomor lengkap (mis. `+62 812-3456-7890  ~NamaProfil`), juga untuk pengirim yang hanya dikenal lewat ID samaran WhatsApp (LID). Foto profil diambil dari server dan disimpan sementara di disk.
-- **Arsip, sematkan, bisukan, tandai dibaca**: klik kanan sebuah chat. Perubahan ikut ke ponsel, dan perubahan dari ponsel ikut tampil di sini. Chat yang diarsipkan ada di baris *Diarsipkan* dan di tab arsip pada rel kiri.
-- **Menu pesan** (klik kanan sebuah pesan): reaksi cepat (👍 ❤️ 😂 😮 😢 🙏), balas dengan kutipan, salin, edit pesan sendiri (15 menit), hapus untuk saya, dan hapus untuk semua orang. Reaksi orang lain tampil sebagai pil kecil di bawah gelembung.
-- **Tab di rel kiri**: Panggilan (catatan panggilan masuk, tak terjawab, ditolak; panggilan masuk muncul di atas jendela dengan tombol Tolak, tetapi menjawab harus di ponsel), Status (pembaruan 24 jam terakhir dengan penampil), Saluran (daftar yang diikuti dan kiriman terbaru, hanya baca), dan Komunitas (komunitas beserta grupnya).
-- **Ambil pesan dari ponsel**: tombol di atas percakapan dan menu ⋮ di header chat. "Perbarui pesan dari ponsel" melengkapi foto, stiker, dan kutipan pada pesan yang tersimpan oleh versi lama.
-- **Kirim berkas**: tombol **+** di kotak ketik (Dokumen, Foto & video) atau seret berkas ke jendela chat; ada keterangan dan balasan. Foto dikirim sebagai JPEG dengan gambar kecil.
-- **Pengaturan** (ikon roda gigi di rel kiri): profil (foto, nama, info), privasi akun, tema (ikuti Windows/terang/gelap), unduh otomatis, notifikasi, penyimpanan, bantuan, dan keluar.
-- **Notifikasi Windows** untuk pesan baru saat jendela tidak aktif (chat bisu tidak), dan jumlah chat belum dibaca di judul jendela.
-- **"Sedang mengetik…"** tampil di header dan daftar chat.
-- **Kirim teks** ke chat pribadi maupun grup. Enter mengirim, Shift+Enter baris baru. Centang: jam (mengirim), satu centang (diterima server), dua centang (sampai di perangkat penerima), dua centang biru (dibaca, hanya di chat pribadi; di grup tidak dinaikkan karena tidak diketahui apakah semua anggota sudah membaca), atau tanda seru merah (gagal). Membuka chat mengirim tanda "dibaca" ke pengirim.
-- **Pesan tersimpan lokal** di SQLite, jadi tidak hilang saat aplikasi ditutup. Pesan masuk disimpan dulu sebelum pustaka mengirim konfirmasi ke server (lewat `InboundDurabilityHook`).
-- **Logout**: mencabut perangkat dari akun, lalu menghapus sesi, riwayat, foto profil, dan lampiran lokal.
+- [Fitur](#fitur)
+- [Keterbatasan versi beta](#keterbatasan-versi-beta)
+- [Unduh dan pasang](#unduh-dan-pasang)
+- [Data dan privasi](#data-dan-privasi)
+- [Pemecahan masalah](#pemecahan-masalah)
+- [Membangun dari kode sumber](#membangun-dari-kode-sumber)
+- [Arsitektur](#arsitektur)
+- [Status pengujian](#status-pengujian)
+- [Berkontribusi](#berkontribusi)
+- [Lisensi dan kredit](#lisensi-dan-kredit)
 
-### Belum ada
+## Fitur
 
-Daftar lengkap per fitur, beserta status dan rencana, ada di [docs/AUDIT-FITUR.md](docs/AUDIT-FITUR.md). Ringkasnya, yang belum ada: merekam pesan suara dan mengirim stiker; memutar video dan pesan suara di dalam aplikasi (saat ini dibuka di pemutar Windows); stiker bergerak tampil diam; memilih di polling; memulai chat baru dengan nomor; melakukan atau menjawab panggilan; membuat status; beberapa akun; kunci aplikasi. Ikon yang belum berfungsi tampil redup dengan tooltip "belum tersedia". Pesan media yang tersimpan oleh versi sebelumnya tampil sebagai penanda teks (mis. `[Gambar]`); buka chatnya lalu pilih ⋮ → **Perbarui pesan dari ponsel** agar foto, stiker, dan kutipannya diambil ulang (ponsel harus tersambung internet).
+**Akun**
+- Tautkan lewat kode QR; sesi tersimpan dan tersambung ulang otomatis.
+- Keluar (logout) mencabut perangkat dan menghapus seluruh data lokal.
 
-## Unduh dan jalankan (Windows 10/11, 64-bit)
+**Chat**
+- Daftar chat pribadi dan grup dari pesan masuk dan sinkronisasi riwayat ponsel, dengan nama kontak, foto profil, dan nomor lengkap (`+62 812-3456-7890 ~NamaProfil`).
+- Cari chat (nama, isi, nomor), filter Semua/Belum dibaca/Grup, **chat baru dengan nomor**.
+- **Arsipkan, sematkan, bisukan, tandai dibaca/belum dibaca**, ikut tersinkron dengan ponsel.
+- Indikator **"sedang mengetik…"** dua arah.
 
-Tidak perlu memasang Rust. Semua file dibangun oleh GitHub Actions. Setiap run workflow **Windows** yang hijau menghasilkan dua artifact:
+**Pesan**
+- Kirim dan terima teks dengan format WhatsApp (`*tebal*`, `_miring_`, `~coret~`, ``` `mono` ```), tautan, emoji berwarna, dan sebutan `@nama`.
+- Centang terkirim/sampai/dibaca (biru); tanda dibaca dikirim saat chat dibuka.
+- Menu pesan lewat panah ⌄ (atau klik kanan): **reaksi** (+ pemilih emoji), **balas**, balas secara pribadi, **salin**, **teruskan**, **bintangi**, **pilih banyak pesan**, **edit** (15 menit), **hapus** untuk saya/untuk semua orang.
+- Ambil pesan lama dari ponsel; lengkapi foto dan kutipan pada pesan lama.
 
-| Artifact | Isi | Cocok untuk |
-| --- | --- | --- |
-| `obrolan-installer-windows-x64` | `Obrolan-Setup-<versi>.exe` (installer) | Pemakaian sehari-hari (disarankan) |
-| `obrolan-windows-x64` | `obrolan.exe` saja | Dicoba tanpa memasang, atau dibawa di flashdisk |
+**Lampiran**
+- Lihat foto dan stiker; video, dokumen, dan pesan suara dibuka dengan aplikasi bawaan Windows; lokasi, kartu kontak, dan polling ditampilkan.
+- **Kirim foto, video, audio, dan dokumen** lewat tombol **+** atau seret berkas ke jendela.
 
-Cara mengunduh: buka tab **Actions** repositori ini, pilih workflow **Windows**, buka run terbaru yang hijau, lalu unduh artifact di bagian **Artifacts** paling bawah (perlu masuk ke akun GitHub; hasilnya berkas `.zip`, ekstrak dulu).
+**Tab lain**
+- **Status** (24 jam terakhir, Terbaru/Sudah dilihat, maju otomatis), **Saluran** (kiriman terbaru, foto dan jumlah pengikut), **Komunitas** (beserta grupnya), **Panggilan** (catatan panggilan; panggilan masuk bisa ditolak).
 
-### Memakai installer
+**Aplikasi**
+- **Pengaturan**: profil (foto, nama, info), privasi akun, tema terang/gelap/ikuti Windows, unduh otomatis, notifikasi, penyimpanan.
+- **Notifikasi Windows** untuk pesan baru dan jumlah belum dibaca di judul jendela.
+- **Pintasan keyboard** seperti WhatsApp Desktop (Ctrl+N, Ctrl+F, Ctrl+Tab, Ctrl+E, …).
+- Installer per pengguna (tanpa hak admin) dengan pencopot.
 
-1. Jalankan `Obrolan-Setup-<versi>.exe`. Tidak perlu hak administrator: aplikasi dipasang per pengguna di `%LOCALAPPDATA%\Programs\Obrolan`.
-2. Baca halaman peringatan (risiko akun dan lokasi data), centang persetujuan, lalu **Lanjut**. Pintasan di Desktop bersifat opsional; pintasan menu Start selalu dibuat.
-3. Obrolan muncul di **Pengaturan → Aplikasi → Aplikasi terpasang**. Untuk mencopot, pakai di sana (atau `Uninstall.exe` di folder pemasangan). Pencopot menanyakan apakah data (`sesi.db`, `riwayat.db`) ikut dihapus; **bawaannya tidak dihapus**. Sebelum mencopot, sebaiknya buka Obrolan dan pakai **Keluar (logout)** supaya perangkat juga dicabut dari akun WhatsApp Anda.
-4. Memasang ulang versi yang lebih baru di atas yang lama bisa dilakukan; data tidak tersentuh. Bila Obrolan sedang berjalan, tutup dulu lalu pilih **Ulangi** saat diminta.
+Status lengkap per fitur dibanding WhatsApp Desktop ada di [docs/AUDIT-FITUR.md](docs/AUDIT-FITUR.md).
 
-### Memakai `.exe` saja
+## Keterbatasan versi beta
 
-Ekstrak `obrolan.exe` ke folder mana pun dan jalankan dengan klik ganda.
+Versi ini masih **beta**. Yang perlu diketahui sebelum memakainya:
 
-### Peringatan Windows SmartScreen
+- **Panggilan suara/video belum bisa** dilakukan atau dijawab; panggilan masuk hanya bisa ditolak.
+- **Video, GIF, pesan suara, dan stiker bergerak tidak diputar di dalam aplikasi**; video dan suara dibuka di pemutar Windows, stiker bergerak tampil diam.
+- **Belum bisa merekam pesan suara**, mengirim stiker/GIF/polling, atau membuat status.
+- **Saluran hanya bisa dibaca** (tanpa reaksi dan balasan); memilih di polling harus lewat ponsel.
+- **Satu akun saja**; belum ada kunci aplikasi/chat, ikon di system tray, atau ekspor riwayat.
+- **Riwayat lokal tidak terenkripsi** (`riwayat.db`); lindungi akun Windows Anda.
+- Pesan yang tersimpan oleh versi lama dapat tampil sebagai penanda (`[Gambar]`) sampai dilengkapi lewat **⋮ → Perbarui pesan dari ponsel**.
+- Emoji gabungan (keluarga, warna kulit, bendera) tampil terpecah.
+- Hanya **Windows 10/11 64-bit**. Installer belum bertanda tangan digital (SmartScreen akan memperingatkan).
+- Bisa berhenti bekerja bila WhatsApp mengubah protokolnya, sampai pustaka `whatsapp-rust` diperbarui.
 
-Installer dan `.exe` ini **tidak bertanda tangan digital**, sehingga Windows SmartScreen bisa menampilkan "Windows protected your PC". Pilih **More info**, lalu **Run anyway**, bila Anda memercayai sumbernya (repositori ini).
+## Unduh dan pasang
 
-### Pertama kali dijalankan
+Tidak perlu memasang Rust; semua berkas dibangun oleh GitHub Actions.
 
-Di jendela pertama akan muncul kode QR. Di ponsel: **WhatsApp → Pengaturan → Perangkat Tertaut → Tautkan Perangkat**, lalu pindai.
+1. Buka tab **[Actions](https://github.com/LippyyDev/Whatsapp-Rust/actions/workflows/windows.yml)**, pilih run terbaru yang hijau.
+2. Di bagian **Artifacts**, unduh `rustwa-installer-windows-x64` (installer, disarankan) atau `rustwa-windows-x64` (`.exe` portabel). Perlu masuk ke akun GitHub; hasilnya `.zip`, ekstrak dulu.
+3. Jalankan `RustWA-Setup-<versi>.exe`. Dipasang per pengguna di `%LOCALAPPDATA%\Programs\RustWA`, tanpa hak administrator.
+4. Bila SmartScreen menampilkan "Windows protected your PC": **More info → Run anyway**.
+5. Di ponsel: **WhatsApp → Pengaturan → Perangkat Tertaut → Tautkan Perangkat**, lalu pindai kode QR.
 
-`.exe` sudah menyertakan runtime C, jadi tidak butuh *Visual C++ Redistributable*. Penggambar grafis memakai wgpu (DirectX 12/Vulkan/OpenGL), sehingga butuh driver grafis yang wajar. Bila jendela gagal terbuka, aplikasi menampilkan kotak pesan berisi penyebabnya.
+> [!NOTE]
+> Memperbarui dari versi lama yang bernama **Obrolan**: cukup pasang RustWA. Installer mencopot Obrolan, dan data (sesi, riwayat) dipindahkan otomatis saat RustWA pertama kali dibuka, jadi tidak perlu memindai QR lagi.
 
-### Lokasi data
+`.exe` sudah menyertakan runtime C (tidak butuh *Visual C++ Redistributable*). Grafis memakai wgpu (DirectX 12/Vulkan/OpenGL).
 
-Semua data ada di `%APPDATA%\Obrolan` (biasanya `C:\Users\<nama>\AppData\Roaming\Obrolan`):
+## Data dan privasi
+
+Tidak ada server perantara: RustWA tersambung langsung ke WhatsApp seperti WhatsApp Web. Semua data ada di `%APPDATA%\RustWA`:
 
 | Berkas | Isi |
 | --- | --- |
-| `sesi.db` | Kunci dan sesi WhatsApp (**rahasia**) |
-| `riwayat.db` | Chat, pesan, dan nama kontak (tanpa enkripsi) |
-| `obrolan.log` | Log aplikasi (tanpa isi pesan); periksa dulu sebelum dibagikan |
-| `foto\` | Foto profil kontak dan grup (tembolok, diperbarui tiap 7 hari) |
-| `media\` | Lampiran yang sudah diunduh (foto, stiker, video, dokumen, pesan suara) |
+| `sesi.db` | Kunci dan sesi WhatsApp (**rahasia**, jangan dibagikan) |
+| `riwayat.db` | Chat, pesan, nama kontak (tanpa enkripsi) |
+| `foto\`, `media\` | Foto profil dan lampiran yang sudah diunduh |
+| `pengaturan.txt` | Pengaturan lokal (tema, notifikasi) |
+| `rustwa.log` | Log aplikasi tanpa isi pesan; tetap periksa sebelum dibagikan |
 
-Folder bisa dipindah dengan variabel lingkungan `OBROLAN_DATA_DIR`. Untuk mengeluarkan akun dari aplikasi ini, pakai tombol **Keluar (logout)**. Pustaka hanya mencabut perangkat dari akun dan tidak menghapus kunci lokal, jadi aplikasi sendiri yang menghapus `sesi.db`, `riwayat.db`, `foto\`, dan `media\`. Bila berkas masih terkunci (mis. oleh antivirus), penghapusan dituntaskan otomatis saat aplikasi dibuka lagi.
+Folder bisa dipindah dengan variabel lingkungan `RUSTWA_DATA_DIR`. **Pengaturan → Keluar** mencabut perangkat dari akun lalu menghapus semua berkas di atas.
 
-## Kode QR tidak muncul atau koneksi lama
+## Pemecahan masalah
 
-Bila layar berhenti di "Menunggu kode QR dari server…", aplikasi belum berhasil menyambung ke WhatsApp. Setelah 12 detik (atau begitu ada galat) layar menampilkan pesan galat terakhir dari server, dugaan penyebabnya, serta tombol **Coba lagi** dan **Buka folder log**. Penyebab yang umum:
+**Kode QR tidak muncul / "Menunggu kode QR dari server…"** — layar menampilkan galat terakhir dan dugaan penyebab setelah 12 detik, dengan tombol **Coba lagi** dan **Buka folder log**. Penyebab umum:
+- Antivirus yang memindai HTTPS (Kaspersky, ESET, Avast, Bitdefender), VPN, atau proxy kantor. Matikan sementara lalu **Coba lagi**.
+- Jaringan memblokir `web.whatsapp.com` (versi WhatsApp Web diambil dari sana sebelum menyambung).
+- DNS, firewall, atau IPv6 bermasalah. Coba jaringan lain (mis. hotspot ponsel).
 
-- **Antivirus yang memindai HTTPS** (fitur SSL scanning/Web Shield di Kaspersky, ESET, Avast, Bitdefender, dll.), VPN, atau proxy kantor. Pustaka hanya memercayai daftar sertifikat bawaannya sendiri, bukan daftar Windows, sehingga sambungan yang disadap ditolak. Matikan pemindaian HTTPS atau VPN sementara, lalu **Coba lagi**.
-- **Pengambilan versi WhatsApp Web gagal.** Sebelum menyambung, pustaka membaca versi dari `https://web.whatsapp.com/sw.js` dan di Windows sengaja tidak melanjutkan bila itu gagal. Jaringan yang memblokir `web.whatsapp.com` atau perubahan format situsnya bisa menyebabkannya.
-- **DNS, firewall, atau IPv6 bermasalah.** Coba jaringan lain (mis. hotspot ponsel).
+**Foto profil atau lampiran tidak muncul** — pastikan tersambung. Kegagalan tercatat di `rustwa.log` (cari `foto profil` atau `lampiran`).
 
-Bagian **Rincian percobaan terakhir** di layar (dan di log) menunjukkan tiap tahap: hasil pencarian DNS, alamat IP yang dicoba (IPv6 dan IPv4 dicoba bergelombang, 250 ms berselang, supaya satu alamat yang menggantung tidak menggagalkan semuanya), kapan TCP tersambung, dan apakah server membalas. Baris "server TIDAK membalas sama sekali" berarti paket kita sampai tetapi jawabannya tidak pernah kembali, biasanya karena firewall, antivirus, atau perangkat jaringan yang menahan sambungan WebSocket/TLS.
+**Jendela gagal terbuka** — biasanya driver grafis; aplikasi menampilkan kotak pesan berisi penyebabnya.
 
-Setiap kegagalan ditulis di `%APPDATA%\Obrolan\obrolan.log` dalam baris `Failed to connect: ...`. Setelah gagal, pustaka menunggu makin lama sebelum mencoba lagi (sampai 15 menit); tombol **Coba lagi** memulai ulang dari awal tanpa menunggu. Log tidak berisi isi pesan, tetapi periksa dulu sebelum dibagikan.
+Saat melapor masalah, sertakan potongan `rustwa.log` yang relevan (lihat [CONTRIBUTING.md](CONTRIBUTING.md)).
 
-## Status pengujian
-
-Jujur soal apa yang sudah dan belum terbukti:
-
-**Terbukti otomatis** (`cargo test`, dijalankan di Linux oleh pembuat dan di Windows oleh GitHub Actions):
-
-- Logika state, aturan nama kontak, penyimpanan SQLite (idempoten, urutan, belum dibaca, bertahan setelah ditutup, hapus semua), penerjemahan pesan dari tipe pustaka, penghapusan sesi, format waktu, pembuatan QR.
-- `Bot` sungguhan dibangun di atas SQLite dengan hook penyimpanan pesan, dan perangkat baru terdeteksi *belum tertaut*.
-- Pengiriman saat tidak tersambung berakhir `gagal` dan tersimpan, tidak menggantung.
-- Semua layar UI dijalankan tanpa jendela (tema gelap dan terang) dan teks yang digambar diperiksa. Tangkapan layar di atas dari Linux.
-- Workflow Windows membangun rilis dan menjalankan `obrolan.exe --versi` untuk membuktikan `.exe` bisa dimulai, lalu membangun installer dan menguji pasang serta copot secara senyap (berkas terpasang, pintasan, entri Aplikasi terpasang, data pengguna tidak ikut terhapus).
-
-**Belum teruji sama sekali:**
-
-- **Penautan QR sungguhan, menerima, dan mengirim pesan nyata.** Tidak ada akun WhatsApp yang dipakai saat pengembangan, sehingga seluruh jalur jaringan hanya diperiksa lewat pembacaan kode pustaka, bukan dijalankan.
-- Sinkronisasi riwayat dan pembacaan nama kontak dari data nyata (hanya diuji dengan data buatan).
-- Tampilan dan perilaku jendela di Windows (font, DPI, driver grafis). CI tidak membuka jendela.
-- Dukungan Windows milik pustaka: README pustaka menyatakan Windows belum terkualifikasi. Build dan unit test di Windows terbukti lewat CI, tetapi koneksi nyata di Windows belum.
-
-Bila menemukan masalah, buka issue dan sertakan potongan `obrolan.log` yang relevan.
-
-## Membangun sendiri (opsional)
+## Membangun dari kode sumber
 
 Butuh Rust 1.95 atau lebih baru.
 
 ```bash
-cargo test                       # semua uji
-cargo run --release              # jalankan aplikasi (akan menyambung ke WhatsApp)
-cargo run --example pratinjau -- chat   # lihat UI dengan data contoh, tanpa jaringan
+cargo test                               # semua uji (200+)
+cargo run --release                      # jalankan (akan menyambung ke WhatsApp)
+cargo run --example pratinjau -- chat    # lihat UI dengan data contoh, tanpa jaringan
 ```
 
-Layar pratinjau: `qr`, `kedaluwarsa`, `chat`, `grup`, `logout`.
+Layar pratinjau: `qr`, `kedaluwarsa`, `chat`, `grup`, `media`, `balas`, `status`, `saluran`, `komunitas`, `panggilan`, `pengaturan`, `privasi`, `logout`.
 
-## Struktur kode
+Installer dibuat dengan NSIS (`installer/rustwa.nsi`); lihat workflow [`.github/workflows/windows.yml`](.github/workflows/windows.yml).
 
-Logika dipisah dari UI supaya bisa diuji tanpa jaringan dan tanpa jendela.
+## Arsitektur
+
+UI berjalan di thread utama (egui), sedangkan koneksi WhatsApp ([whatsapp-rust](https://crates.io/crates/whatsapp-rust)) berjalan di thread tokio terpisah; keduanya berkomunikasi lewat channel (`Command` ke backend, `BackendEvent` ke UI). Pesan disimpan ke SQLite **sebelum** pustaka mengonfirmasi ke server, jadi tidak ada pesan yang hilang bila aplikasi tertutup mendadak. Logika dipisah dari UI supaya bisa diuji tanpa jaringan dan tanpa jendela.
 
 | Modul | Peran |
 | --- | --- |
-| `model` | Tipe data, aturan prioritas nama, fungsi tampilan murni |
-| `store` | Penyimpanan SQLite (chat, pesan, nama), idempoten dan atomik per batch |
-| `state` | Keadaan layar dan aturan perubahannya, murni |
-| `convert` | Penerjemah tipe pustaka ke model aplikasi |
-| `backend` | Thread tokio: menjalankan bot, hook penyimpanan, kirim, logout |
-| `events` | Pesan antar thread UI dan backend (channel) |
-| `paths` | Lokasi data dan penghapusan sesi |
-| `installer/` | Skrip installer NSIS (`obrolan.nsi`) dan teks peringatan |
-| `app`, `theme`, `icons`, `qr`, `format` | UI egui, warna dan font, ikon vektor, matriks QR, format waktu |
+| `model`, `state` | Tipe data, aturan nama/nomor, keadaan layar (murni, teruji) |
+| `store` | SQLite: chat, pesan, nama, reaksi, lampiran, panggilan (idempoten, migrasi skema) |
+| `convert` | Penerjemah tipe pustaka (protobuf WhatsApp) ke model aplikasi |
+| `backend`, `net`, `diag` | Thread tokio: bot, unduh/unggah, aksi chat, dialer jaringan, diagnosis |
+| `app`, `chatview`, `bagian`, `layar_pengaturan` | UI: daftar chat, percakapan, tab Status/Saluran/Komunitas/Panggilan, Pengaturan |
+| `media`, `avatar`, `emoji`, `richtext`, `icons`, `theme` | Lampiran, foto profil, pemilih emoji, format teks, ikon, tema |
+| `pengaturan`, `notifikasi`, `paths`, `titlebar` | Pengaturan lokal, notifikasi Windows, lokasi data, bilah judul |
 
-## Lisensi
+## Status pengujian
 
-Belum ditentukan oleh pemilik repositori. Tanpa lisensi, kode ini secara bawaan belum boleh dipakai ulang pihak lain.
+- **Otomatis (CI, setiap push):** 200+ uji unit dan UI tanpa jendela di Windows, build rilis, pemeriksaan `.exe` bisa dimulai, serta uji pasang dan copot installer secara senyap.
+- **Manual:** penautan QR, sinkronisasi riwayat, mengirim/menerima pesan, foto profil, dan lampiran sudah dicoba pemilik repositori di Windows dengan akun sungguhan pada versi-versi sebelumnya.
+- **Belum teruji di dunia nyata:** sebagian fitur terbaru (kirim berkas, notifikasi, Pengaturan, saluran, status) baru diuji lewat uji otomatis dan pratinjau; laporkan bila ada yang tidak berjalan.
 
-Ikon memakai [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) dari Microsoft (lisensi MIT), dalam bentuk font kecil berisi ikon yang dipakai saja. Lihat `assets/ikon/LISENSI-FLUENT.txt` dan `assets/ikon/buat_subset.py`.
+Lihat [CHANGELOG.md](CHANGELOG.md) untuk riwayat perubahan.
+
+## Berkontribusi
+
+Laporan bug, ide, dan pull request dipersilakan. Baca [CONTRIBUTING.md](CONTRIBUTING.md); untuk masalah keamanan lihat [SECURITY.md](SECURITY.md).
+
+## Lisensi dan kredit
+
+Lisensi kode **belum ditentukan** oleh pemilik repositori; sampai ada lisensi, kode ini secara bawaan belum boleh dipakai ulang pihak lain.
+
+- [whatsapp-rust](https://crates.io/crates/whatsapp-rust) — pustaka protokol WhatsApp Web.
+- [egui / eframe](https://github.com/emilk/egui) — antarmuka.
+- [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) (Microsoft, MIT) — ikon; lihat `assets/ikon/LISENSI-FLUENT.txt`.
+- [ZapFast](https://github.com/crmne/zapfast) — rujukan fitur klien egui lain.
+
+WhatsApp adalah merek dagang WhatsApp LLC/Meta. RustWA tidak berafiliasi, didukung, atau disponsori oleh mereka; ikon dan nama aplikasi ini adalah desain sendiri.

@@ -13,9 +13,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Folder data aplikasi. Bisa diganti lewat variabel lingkungan
-/// `OBROLAN_DATA_DIR` (berguna untuk uji coba atau mode portabel).
-pub const ENV_FOLDER_DATA: &str = "OBROLAN_DATA_DIR";
-const NAMA_FOLDER: &str = "Obrolan";
+/// `RUSTWA_DATA_DIR` (berguna untuk uji coba atau mode portabel).
+pub const ENV_FOLDER_DATA: &str = "RUSTWA_DATA_DIR";
+const NAMA_FOLDER: &str = "RustWA";
+/// Nama folder data versi lama (sebelum berganti nama menjadi RustWA).
+const NAMA_FOLDER_LAMA: &str = "Obrolan";
 
 #[derive(Debug, Clone)]
 pub struct DataDirs {
@@ -27,14 +29,27 @@ impl DataDirs {
         Self { root: root.into() }
     }
 
-    /// `%APPDATA%\Obrolan` di Windows (`~/.local/share/Obrolan` di Linux).
+    /// `%APPDATA%\RustWA` di Windows (`~/.local/share/RustWA` di Linux).
     pub fn default_location() -> Option<Self> {
         if let Some(custom) = std::env::var_os(ENV_FOLDER_DATA)
             && !custom.is_empty()
         {
             return Some(Self::new(PathBuf::from(custom)));
         }
-        dirs::data_dir().map(|base| Self::new(base.join(NAMA_FOLDER)))
+        dirs::data_dir().map(|base| {
+            let baru = base.join(NAMA_FOLDER);
+            // Aplikasi ini dulu bernama "Obrolan": pindahkan datanya (sesi,
+            // riwayat, foto) sekali, supaya tidak perlu menautkan ulang.
+            let lama = base.join(NAMA_FOLDER_LAMA);
+            if !baru.exists()
+                && lama.is_dir()
+                && let Err(e) = std::fs::rename(&lama, &baru)
+            {
+                log::warn!("folder data lama tidak bisa dipindah: {e}");
+                return Self::new(lama);
+            }
+            Self::new(baru)
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -141,7 +156,7 @@ mod tests {
 
     #[test]
     fn nama_berkas_sesuai_rancangan() {
-        let dirs = DataDirs::new("/x/Obrolan");
+        let dirs = DataDirs::new("/x/RustWA");
         assert!(dirs.session_db().ends_with("sesi.db"));
         assert!(dirs.history_db().ends_with("riwayat.db"));
         let nama: Vec<String> = dirs

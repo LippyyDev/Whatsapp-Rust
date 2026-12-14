@@ -266,7 +266,7 @@ impl<S> Drop for StreamBerjejak<S> {
             ));
         } else {
             log::info!(
-                target: "obrolan::net",
+                target: "rustwa::net",
                 "koneksi ke {} berakhir setelah {} dtk (terkirim {kirim} B, diterima {terima} B)",
                 self.alamat,
                 lama.as_secs()

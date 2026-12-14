@@ -17,12 +17,15 @@ fn embed_windows_resources() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/icon.ico");
-    res.set("ProductName", "Obrolan");
+    res.set("ProductName", "RustWA");
     res.set(
         "FileDescription",
-        "Obrolan - klien WhatsApp tidak resmi (proyek belajar)",
+        "RustWA - klien WhatsApp tidak resmi (proyek belajar)",
     );
-    res.set("LegalCopyright", "MIT");
+    res.set(
+        "LegalCopyright",
+        "Proyek belajar; tidak berafiliasi dengan WhatsApp atau Meta",
+    );
     if let Err(e) = res.compile() {
         println!("cargo:warning=gagal menyematkan ikon ke .exe: {e}");
     }

@@ -153,7 +153,7 @@ pub enum BackendEvent {
             crate::pengaturan::NilaiPrivasi,
         )>,
     ),
-    /// Panggilan masuk sedang berdering (belum bisa dijawab di Obrolan).
+    /// Panggilan masuk sedang berdering (belum bisa dijawab di RustWA).
     PanggilanMasuk {
         call_id: String,
         dari: String,

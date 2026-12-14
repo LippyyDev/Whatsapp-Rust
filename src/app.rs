@@ -46,7 +46,7 @@ const LEBAR_REL: f32 = 64.0;
 const TINGGI_BARIS_CHAT: f32 = 72.0;
 pub(crate) const RADIUS_AVATAR: f32 = 24.0;
 
-pub struct ObrolanApp {
+pub struct RustWaApp {
     state: AppState,
     store: SharedStore,
     backend: Option<Backend>,
@@ -138,7 +138,7 @@ fn ui_escape(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
-impl ObrolanApp {
+impl RustWaApp {
     pub fn new(
         store: SharedStore,
         backend: Option<Backend>,
@@ -251,7 +251,7 @@ impl ObrolanApp {
         self.filter = filter;
     }
 
-    /// Folder data aplikasi (tempat `obrolan.log`), untuk tombol "Buka folder log".
+    /// Folder data aplikasi (tempat `rustwa.log`), untuk tombol "Buka folder log".
     pub fn set_data_dir(&mut self, dir: PathBuf) {
         self.lokal = crate::pengaturan::PengaturanLokal::muat(&dir);
         crate::notifikasi::siapkan(&dir);
@@ -1407,7 +1407,7 @@ impl ObrolanApp {
                                     .color(pal.text),
                             );
                             ui.label(
-                                RichText::new("Obrolan · klien WhatsApp tidak resmi untuk belajar")
+                                RichText::new("RustWA · klien WhatsApp tidak resmi untuk belajar")
                                     .color(pal.text_secondary),
                             );
                             ui.add_space(18.0);
@@ -1559,7 +1559,7 @@ impl ObrolanApp {
             });
             if let Some(dir) = &self.data_dir {
                 ui.label(
-                    RichText::new(format!("Log: {}", dir.join("obrolan.log").display()))
+                    RichText::new(format!("Log: {}", dir.join("rustwa.log").display()))
                         .size(12.0)
                         .color(pal.text_secondary),
                 );
@@ -1830,7 +1830,7 @@ impl ObrolanApp {
                 pal,
                 ikon::TELEPON,
                 "Panggilan",
-                "Panggilan suara dan video dari Obrolan belum didukung; jawab di ponsel.",
+                "Panggilan suara dan video dari RustWA belum didukung; jawab di ponsel.",
             ),
             Tab::Komunitas => bagian::panel_kosong(
                 ui,
@@ -2448,7 +2448,7 @@ impl ObrolanApp {
                     }
                 });
             } else {
-                resp.on_hover_text(format!("{nama}: belum tersedia di Obrolan"));
+                resp.on_hover_text(format!("{nama}: belum tersedia di RustWA"));
             }
             kanan_aksi -= 40.0;
         }
@@ -2851,7 +2851,7 @@ impl ObrolanApp {
     }
 }
 
-impl eframe::App for ObrolanApp {
+impl eframe::App for RustWaApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Tema dari pengaturan (Ikuti Windows / Terang / Gelap).
         if self.tema_diterapkan != Some(self.lokal.tema) {
@@ -2876,9 +2876,9 @@ impl eframe::App for ObrolanApp {
         if self.judul_belum_dibaca != Some(belum) {
             self.judul_belum_dibaca = Some(belum);
             let judul = if belum > 0 {
-                format!("Obrolan ({belum})")
+                format!("RustWA ({belum})")
             } else {
-                "Obrolan".to_owned()
+                "RustWA".to_owned()
             };
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Title(judul));
@@ -2888,7 +2888,7 @@ impl eframe::App for ObrolanApp {
     }
 }
 
-impl Drop for ObrolanApp {
+impl Drop for RustWaApp {
     fn drop(&mut self) {
         if let Some(backend) = self.backend.take() {
             backend.shutdown(Duration::from_secs(10));
@@ -3373,9 +3373,9 @@ mod tests {
     use crate::store::{NewMessage, Store};
     use std::sync::Mutex;
 
-    fn app_uji() -> ObrolanApp {
+    fn app_uji() -> RustWaApp {
         let store: SharedStore = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
-        ObrolanApp::new(store, None, None)
+        RustWaApp::new(store, None, None)
     }
 
     fn pesan(chat: &str, id: &str, ts: i64, text: &str, dari_saya: bool) -> ChatMessage {
@@ -3397,13 +3397,13 @@ mod tests {
     }
 
     /// Menjalankan satu frame tanpa jendela dan mengembalikan semua teks yang digambar.
-    fn gambar_teks(app: &mut ObrolanApp) -> Vec<String> {
+    fn gambar_teks(app: &mut RustWaApp) -> Vec<String> {
         gambar_teks_tema(app, true)
     }
 
-    fn gambar_teks_tema(app: &mut ObrolanApp, gelap: bool) -> Vec<String> {
+    fn gambar_teks_tema(app: &mut RustWaApp, gelap: bool) -> Vec<String> {
         let ctx = egui::Context::default();
-        ObrolanApp::setup(&ctx);
+        RustWaApp::setup(&ctx);
         ctx.set_theme(if gelap {
             egui::Theme::Dark
         } else {
@@ -3433,7 +3433,7 @@ mod tests {
         teks.iter().any(|t| t.contains(potongan))
     }
 
-    fn app_online_dengan_data() -> ObrolanApp {
+    fn app_online_dengan_data() -> RustWaApp {
         let mut app = app_uji();
         {
             let mut store = lock_store(&app.store);
@@ -3495,7 +3495,7 @@ mod tests {
     #[test]
     fn menunggu_lama_menampilkan_petunjuk_dan_tombol_coba_lagi() {
         let mut app = app_uji();
-        app.set_data_dir(PathBuf::from("/data/Obrolan"));
+        app.set_data_dir(PathBuf::from("/data/RustWA"));
         app.state.apply(BackendEvent::Ready { paired: false });
         // Baru menunggu sebentar: belum ada petunjuk.
         let teks = gambar_teks(&mut app);
@@ -3507,7 +3507,7 @@ mod tests {
         assert!(ada(&teks, "server belum menjawab") || ada(&teks, "Koneksi ke WhatsApp gagal"));
         assert!(ada(&teks, "Coba lagi"));
         assert!(ada(&teks, "Buka folder log"));
-        assert!(ada(&teks, "obrolan.log"));
+        assert!(ada(&teks, "rustwa.log"));
     }
 
     #[test]
@@ -3807,7 +3807,7 @@ mod tests {
     #[test]
     fn galat_awal_tampil_di_layar_penautan() {
         let store: SharedStore = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
-        let mut app = ObrolanApp::new(store, None, Some("Folder data tidak bisa dibuat".into()));
+        let mut app = RustWaApp::new(store, None, Some("Folder data tidak bisa dibuat".into()));
         assert!(ada(&gambar_teks(&mut app), "Folder data tidak bisa dibuat"));
     }
 }

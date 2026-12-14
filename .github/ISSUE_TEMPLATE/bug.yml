@@ -1,0 +1,43 @@
+name: Laporan bug
+description: Ada yang tidak berjalan sebagaimana mestinya
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Jangan lampirkan** `sesi.db`, `riwayat.db`, kode QR, atau tangkapan layar berisi nomor/chat orang lain.
+  - type: input
+    id: versi
+    attributes:
+      label: Versi RustWA
+      placeholder: "0.1.0 (lihat Pengaturan → Bantuan)"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Versi Windows
+      placeholder: "Windows 11 23H2"
+    validations:
+      required: true
+  - type: textarea
+    id: langkah
+    attributes:
+      label: Langkah untuk mengulang
+      placeholder: |
+        1. Buka chat …
+        2. Klik …
+    validations:
+      required: true
+  - type: textarea
+    id: harapan
+    attributes:
+      label: Yang diharapkan dan yang terjadi
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Potongan rustwa.log
+      description: "%APPDATA%\\RustWA\\rustwa.log — periksa dulu sebelum ditempel."
+      render: text

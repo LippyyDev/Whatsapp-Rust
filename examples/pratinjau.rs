@@ -8,13 +8,13 @@
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use obrolan::app::ObrolanApp;
-use obrolan::events::BackendEvent;
-use obrolan::media::HasilMedia;
-use obrolan::model::{
+use rustwa::app::RustWaApp;
+use rustwa::events::BackendEvent;
+use rustwa::media::HasilMedia;
+use rustwa::model::{
     ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameSource, Quote,
 };
-use obrolan::store::{NewMessage, SharedStore, Store};
+use rustwa::store::{NewMessage, SharedStore, Store};
 
 const BUDI: &str = "62811000111@s.whatsapp.net";
 const GRUP: &str = "120363000000000001@g.us";
@@ -377,7 +377,7 @@ fn data_contoh() -> SharedStore {
     store.insert_batch(&media).unwrap();
     store.offer_name(RINA, "Rina", NameSource::Resmi).unwrap();
     // Contoh tab lain: panggilan, status, komunitas.
-    use obrolan::model::{CatatanPanggilan, STATUS_JID, StatusPanggilan};
+    use rustwa::model::{CatatanPanggilan, STATUS_JID, StatusPanggilan};
     for (i, (peer, status, video)) in [
         (BUDI, StatusPanggilan::TakTerjawab, false),
         (RINA, StatusPanggilan::Dijawab, true),
@@ -441,7 +441,7 @@ fn data_contoh() -> SharedStore {
     store.set_reaksi(BUDI, "b5", BUDI, "❤️", sekarang).unwrap();
     // Contoh pengaturan chat: Budi disematkan, grup keluarga dibisukan,
     // satu chat diarsipkan.
-    use obrolan::model::AksiChat;
+    use rustwa::model::AksiChat;
     store
         .atur_chat(BUDI, AksiChat::Sematkan(true), sekarang)
         .unwrap();
@@ -490,7 +490,7 @@ fn main() -> eframe::Result {
     let layar = std::env::args().nth(1).unwrap_or_else(|| "chat".into());
     let opsi = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Obrolan (pratinjau)")
+            .with_title("RustWA (pratinjau)")
             .with_inner_size(if layar == "media2" {
                 [1040.0, 1500.0]
             } else {
@@ -499,12 +499,12 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Obrolan pratinjau",
+        "RustWA pratinjau",
         opsi,
         Box::new(move |cc| {
-            ObrolanApp::setup(&cc.egui_ctx);
+            RustWaApp::setup(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
-            let mut app = ObrolanApp::new(data_contoh(), None, None);
+            let mut app = RustWaApp::new(data_contoh(), None, None);
             match layar.as_str() {
                 "qr" => {
                     app.apply_event(BackendEvent::Ready { paired: false });
@@ -514,7 +514,7 @@ fn main() -> eframe::Result {
                 }
                 "lama" => {
                     app.set_data_dir(std::path::PathBuf::from(
-                        r"C:\Users\contoh\AppData\Roaming\Obrolan",
+                        r"C:\Users\contoh\AppData\Roaming\RustWA",
                     ));
                     app.apply_event(BackendEvent::Ready { paired: false });
                     app.set_waiting_for(std::time::Duration::from_secs(30));
@@ -529,9 +529,9 @@ fn main() -> eframe::Result {
                     match other {
                         "chat" => app.open_chat_by_id(BUDI),
                         "grup" => app.open_chat_by_id(GRUP),
-                        "panggilan" => app.set_tab(obrolan::bagian::Tab::Panggilan),
+                        "panggilan" => app.set_tab(rustwa::bagian::Tab::Panggilan),
                         "pengaturan" | "privasi" => {
-                            use obrolan::pengaturan::{
+                            use rustwa::pengaturan::{
                                 KategoriPrivasi as K, NilaiPrivasi as N, ProfilSaya,
                             };
                             app.apply_event(BackendEvent::Profil(ProfilSaya {
@@ -546,17 +546,17 @@ fn main() -> eframe::Result {
                                 (K::Info, N::Kontak),
                                 (K::TandaBaca, N::Semua),
                             ]));
-                            app.set_tab(obrolan::bagian::Tab::Pengaturan);
+                            app.set_tab(rustwa::bagian::Tab::Pengaturan);
                             if other == "privasi" {
                                 app.set_bagian_pengaturan(
-                                    obrolan::layar_pengaturan::BagianPengaturan::Privasi,
+                                    rustwa::layar_pengaturan::BagianPengaturan::Privasi,
                                 );
                             }
                         }
-                        "komunitas" => app.set_tab(obrolan::bagian::Tab::Komunitas),
+                        "komunitas" => app.set_tab(rustwa::bagian::Tab::Komunitas),
                         "status" => app.buka_status(RINA),
                         "saluran" => {
-                            use obrolan::model::{PesanSaluran, Saluran};
+                            use rustwa::model::{PesanSaluran, Saluran};
                             let jid = "120363111111111111@newsletter".to_owned();
                             app.apply_event(BackendEvent::DaftarSaluran(vec![
                                 Saluran {
@@ -595,14 +595,14 @@ fn main() -> eframe::Result {
                         }
                         "balas" => {
                             app.open_chat_by_id(BUDI);
-                            let m = obrolan::model::ChatMessage {
+                            let m = rustwa::model::ChatMessage {
                                 id: "b5".into(),
                                 chat_id: BUDI.into(),
                                 sender: BUDI.into(),
                                 text: "Sip, sampai ketemu besok!".into(),
                                 ..Default::default()
                             };
-                            app.jalankan_aksi_pesan(&ctx, obrolan::chatview::AksiPesan::Balas(m));
+                            app.jalankan_aksi_pesan(&ctx, rustwa::chatview::AksiPesan::Balas(m));
                         }
                         "media" | "media2" => {
                             app.open_chat_by_id(RINA);

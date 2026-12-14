@@ -50,17 +50,17 @@ jobs:
       - name: Periksa .exe bisa dimulai (tanpa jendela, tanpa jaringan)
         shell: pwsh
         run: |
-          $exe = Resolve-Path target\release\obrolan.exe
+          $exe = Resolve-Path target\release\rustwa.exe
           $proses = Start-Process -FilePath $exe -ArgumentList '--versi' -Wait -PassThru
-          if ($proses.ExitCode -ne 0) { throw "obrolan.exe keluar dengan kode $($proses.ExitCode)" }
+          if ($proses.ExitCode -ne 0) { throw "rustwa.exe keluar dengan kode $($proses.ExitCode)" }
           $ukuran = [math]::Round((Get-Item $exe).Length / 1MB, 1)
-          "obrolan.exe berjalan. Ukuran: $ukuran MB"
+          "rustwa.exe berjalan. Ukuran: $ukuran MB"
 
-      - name: Unggah obrolan.exe
+      - name: Unggah rustwa.exe
         uses: actions/upload-artifact@v4
         with:
-          name: obrolan-windows-x64
-          path: target/release/obrolan.exe
+          name: rustwa-windows-x64
+          path: target/release/rustwa.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -71,41 +71,41 @@ jobs:
         shell: pwsh
         run: |
           $versi = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
-          $exe = (Resolve-Path target\release\obrolan.exe).Path
-          $keluar = Join-Path (Get-Location).Path "Obrolan-Setup-$versi.exe"
+          $exe = (Resolve-Path target\release\rustwa.exe).Path
+          $keluar = Join-Path (Get-Location).Path "RustWA-Setup-$versi.exe"
           $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-          & $makensis /V2 "/DVERSION=$versi" "/DEXE_PATH=$exe" "/DOUT_FILE=$keluar" installer\obrolan.nsi
+          & $makensis /V2 "/DVERSION=$versi" "/DEXE_PATH=$exe" "/DOUT_FILE=$keluar" installer\rustwa.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis gagal dengan kode $LASTEXITCODE" }
           "Installer: $keluar ($([math]::Round((Get-Item $keluar).Length / 1MB, 1)) MB)"
 
       - name: Uji pasang dan copot installer secara senyap
         shell: pwsh
         run: |
-          $setup = (Get-ChildItem Obrolan-Setup-*.exe | Select-Object -First 1).FullName
-          $tujuan = Join-Path $env:RUNNER_TEMP 'uji-obrolan'
-          $dataDir = Join-Path $env:APPDATA 'Obrolan'
+          $setup = (Get-ChildItem RustWA-Setup-*.exe | Select-Object -First 1).FullName
+          $tujuan = Join-Path $env:RUNNER_TEMP 'uji-rustwa'
+          $dataDir = Join-Path $env:APPDATA 'RustWA'
           New-Item -ItemType Directory -Force $dataDir | Out-Null
           Set-Content -Path (Join-Path $dataDir 'riwayat.db') -Value 'data uji'
 
           # Pasang (parameter /D harus yang terakhir dan tanpa tanda kutip).
           $p = Start-Process -FilePath $setup -ArgumentList "/S /D=$tujuan" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "installer keluar dengan kode $($p.ExitCode)" }
-          foreach ($f in 'obrolan.exe', 'Uninstall.exe') {
+          foreach ($f in 'rustwa.exe', 'Uninstall.exe') {
             if (-not (Test-Path (Join-Path $tujuan $f))) { throw "tidak terpasang: $f" }
           }
-          $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Obrolan.lnk'
+          $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RustWA.lnk'
           if (-not (Test-Path $menu)) { throw 'pintasan menu Start tidak dibuat' }
-          if (-not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Obrolan')) { throw 'entri Apps & features tidak dibuat' }
-          $v = Start-Process -FilePath (Join-Path $tujuan 'obrolan.exe') -ArgumentList '--versi' -Wait -PassThru
-          if ($v.ExitCode -ne 0) { throw 'obrolan.exe hasil pasang tidak bisa dimulai' }
+          if (-not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustWA')) { throw 'entri Apps & features tidak dibuat' }
+          $v = Start-Process -FilePath (Join-Path $tujuan 'rustwa.exe') -ArgumentList '--versi' -Wait -PassThru
+          if ($v.ExitCode -ne 0) { throw 'rustwa.exe hasil pasang tidak bisa dimulai' }
           'Pasang senyap: OK'
 
           # Copot. "_?=" membuat uninstaller berjalan di tempat dan ditunggu.
           $u = Start-Process -FilePath (Join-Path $tujuan 'Uninstall.exe') -ArgumentList "/S _?=$tujuan" -Wait -PassThru
           if ($u.ExitCode -ne 0) { throw "uninstaller keluar dengan kode $($u.ExitCode)" }
-          if (Test-Path (Join-Path $tujuan 'obrolan.exe')) { throw 'obrolan.exe masih ada setelah dicopot' }
+          if (Test-Path (Join-Path $tujuan 'rustwa.exe')) { throw 'rustwa.exe masih ada setelah dicopot' }
           if (Test-Path $menu) { throw 'pintasan menu Start masih ada setelah dicopot' }
-          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Obrolan') { throw 'entri Apps & features masih ada' }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustWA') { throw 'entri Apps & features masih ada' }
           # Pencopotan senyap tidak boleh menghapus data pengguna.
           if (-not (Test-Path (Join-Path $dataDir 'riwayat.db'))) { throw 'data pengguna terhapus oleh pencopotan senyap' }
           Remove-Item -Recurse -Force $dataDir, $tujuan
@@ -114,7 +114,7 @@ jobs:
       - name: Unggah installer
         uses: actions/upload-artifact@v4
         with:
-          name: obrolan-installer-windows-x64
-          path: Obrolan-Setup-*.exe
+          name: rustwa-installer-windows-x64
+          path: RustWA-Setup-*.exe
           if-no-files-found: error
           retention-days: 30

@@ -1,6 +1,6 @@
 //! Notifikasi Windows untuk pesan baru.
 //!
-//! Supaya notifikasi bernama "Obrolan" (bukan "Windows PowerShell"),
+//! Supaya notifikasi bernama "RustWA" (bukan "Windows PowerShell"),
 //! aplikasi mendaftarkan AppUserModelID-nya sendiri di
 //! `HKCU\Software\Classes\AppUserModelId` beserta nama dan ikon. Tidak perlu
 //! hak admin, dan tidak ada yang dikirim ke luar komputer.
@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::model::{ChatKind, ChatMessage, NameBook, display_sender, display_title};
 
 /// ID aplikasi untuk notifikasi Windows.
-pub const APP_ID: &str = "LippyyDev.Obrolan";
+pub const APP_ID: &str = "LippyyDev.RustWA";
 
 /// Judul dan isi notifikasi untuk sebuah pesan masuk.
 pub fn isi_notifikasi(
@@ -47,7 +47,7 @@ pub fn siapkan(dir_data: &Path) {
             let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
             let (kunci, _) =
                 hkcu.create_subkey(format!("Software\\Classes\\AppUserModelId\\{APP_ID}"))?;
-            kunci.set_value("DisplayName", &"Obrolan")?;
+            kunci.set_value("DisplayName", &"RustWA")?;
             kunci.set_value("IconUri", &ikon.display().to_string())?;
             Ok(())
         })();

@@ -1,4 +1,4 @@
-//! Obrolan: klien desktop WhatsApp tidak resmi untuk belajar.
+//! RustWA: klien desktop WhatsApp tidak resmi untuk belajar.
 //!
 //! Logika dipisah dari UI supaya bisa diuji tanpa jaringan maupun jendela:
 //!
