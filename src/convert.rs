@@ -1103,15 +1103,24 @@ mod tests {
     }
 
     #[test]
-    fn status_dan_kanal_dan_pesan_tak_tampil_dilewati() {
+    fn status_disimpan_terpisah_kanal_dan_pesan_kosong_dilewati() {
         let mut status = MessageInfo::default();
         status.is_status_stanza = true;
         status.source.chat = Jid::status_broadcast();
+        status.source.sender = Jid::pn("62811");
+        status.id = "S1".to_owned().into();
+        status.push_name = "Budi".into();
         let m = InboundMessage::builder()
             .message(Arc::new(teks("status")))
             .info(Arc::new(status))
             .build();
-        assert!(inbound_to_new(&m, &[]).is_none());
+        // Pembaruan status masuk ke "chat" status@broadcast, sudah dibaca.
+        let hasil = inbound_to_new(&m, &[]).unwrap();
+        assert_eq!(hasil.new.message.chat_id, STATUS_JID);
+        assert_eq!(hasil.new.message.sender, "62811@s.whatsapp.net");
+        assert_eq!(hasil.new.message.text, "status");
+        assert!(hasil.new.read);
+        assert_eq!(hasil.name.unwrap().name, "Budi");
 
         let kanal = masuk_dm(Jid::newsletter("123"), "N1", 1, "", teks("berita"));
         assert!(inbound_to_new(&kanal, &[]).is_none());
