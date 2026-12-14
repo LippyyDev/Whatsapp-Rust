@@ -583,6 +583,83 @@ impl ObrolanApp {
         });
     }
 
+    /// Pintasan keyboard seperti WhatsApp Desktop.
+    fn pintasan(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut as P, Modifiers as M};
+        let tekan = |m: M, k: Key| ctx.input_mut(|i| i.consume_shortcut(&P::new(m, k)));
+        let shift = M::COMMAND | M::SHIFT;
+        if tekan(M::COMMAND, Key::N) {
+            self.dialog_chat_baru = Some(String::new());
+        }
+        if tekan(M::COMMAND, Key::F) {
+            self.tab = Tab::Chat;
+            ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("kotak", "cari"))));
+        }
+        if tekan(M::COMMAND, Key::P) {
+            self.tab = Tab::Pengaturan;
+            self.bagian_pengaturan = BagianPengaturan::Profil;
+        }
+        if tekan(M::COMMAND, Key::Comma) {
+            self.tab = Tab::Pengaturan;
+            self.bagian_pengaturan = BagianPengaturan::Privasi;
+        }
+        // Chat berikut/sebelumnya di daftar yang tampil.
+        let maju = tekan(M::COMMAND, Key::Tab);
+        let mundur = tekan(shift, Key::Tab);
+        if maju || mundur {
+            let daftar: Vec<String> = self
+                .state
+                .filtered_chats(&self.search, self.filter)
+                .into_iter()
+                .map(|c| c.id.clone())
+                .collect();
+            if !daftar.is_empty() {
+                let i = self
+                    .state
+                    .open
+                    .as_ref()
+                    .and_then(|o| daftar.iter().position(|c| *c == o.id));
+                let j = match (i, maju) {
+                    (Some(i), true) => (i + 1) % daftar.len(),
+                    (Some(i), false) => (i + daftar.len() - 1) % daftar.len(),
+                    (None, _) => 0,
+                };
+                self.tab = Tab::Chat;
+                self.open_chat_by_id(&daftar[j]);
+            }
+        }
+        // Aksi untuk chat yang terbuka.
+        let Some(open) = self.state.open.as_ref().map(|o| o.id.clone()) else {
+            return;
+        };
+        let pengaturan = self
+            .state
+            .chats
+            .iter()
+            .find(|c| c.id == open)
+            .map(|c| c.pengaturan)
+            .unwrap_or_default();
+        let aksi = if tekan(M::COMMAND, Key::E) {
+            Some(AksiChat::Arsipkan(!pengaturan.diarsipkan))
+        } else if tekan(shift, Key::M) {
+            Some(AksiChat::Bisukan(if pengaturan.bisu(format::now_secs()) {
+                None
+            } else {
+                Some(-1)
+            }))
+        } else if tekan(shift, Key::U) {
+            Some(AksiChat::TandaiDibaca(false))
+        } else {
+            None
+        };
+        if let Some(aksi) = aksi {
+            self.command(Command::AturChat {
+                chat_id: open,
+                aksi,
+            });
+        }
+    }
+
     /// Dialog "Chat baru": ketik nomor telepon (08…, 62…, atau +62 …).
     fn dialog_chat_baru_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(mut nomor) = self.dialog_chat_baru.take() else {
@@ -1275,6 +1352,9 @@ impl ObrolanApp {
         }
         self.dialog_kirim_ui(ui.ctx(), &pal);
         self.dialog_chat_baru_ui(ui.ctx(), &pal);
+        if self.state.paired {
+            self.pintasan(ui.ctx());
+        }
         if let Some(rx) = &self.pilih_foto_profil
             && let Ok(hasil) = rx.try_recv()
         {
@@ -2268,6 +2348,7 @@ impl ObrolanApp {
                     icons::search(ui.painter(), rect.center(), 18.0, pal.text_secondary);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
+                            .id(egui::Id::unique(("kotak", "cari")))
                             .frame(egui::Frame::NONE)
                             .hint_text(RichText::new("Cari chat").color(pal.text_secondary))
                             .text_color(pal.text)

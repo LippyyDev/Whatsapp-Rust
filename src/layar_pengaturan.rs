@@ -393,6 +393,27 @@ pub fn panel(
                     });
                     ui.add_space(10.0);
                     kartu(ui, pal, |ui| {
+                        ui.label(RichText::new("Pintasan keyboard").font(theme::font_semibold(15.0)).color(pal.text));
+                        for (k, arti) in [
+                            ("Ctrl+N", "Chat baru"),
+                            ("Ctrl+F", "Cari chat"),
+                            ("Ctrl+Tab / Ctrl+Shift+Tab", "Chat berikut / sebelumnya"),
+                            ("Ctrl+E", "Arsipkan chat"),
+                            ("Ctrl+Shift+M", "Bisukan / bunyikan chat"),
+                            ("Ctrl+Shift+U", "Tandai belum dibaca"),
+                            ("Ctrl+P", "Profil"),
+                            ("Ctrl+,", "Pengaturan"),
+                            ("Enter / Shift+Enter", "Kirim / baris baru"),
+                            ("Esc", "Batal membalas, menutup dialog"),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(k).monospace().size(12.5).color(pal.accent));
+                                ui.label(RichText::new(arti).size(12.5).color(pal.text_secondary));
+                            });
+                        }
+                    });
+                    ui.add_space(10.0);
+                    kartu(ui, pal, |ui| {
                         ui.hyperlink_to("Kode sumber dan panduan (GitHub)", "https://github.com/LippyyDev/Whatsapp-Rust");
                         ui.label(RichText::new("Ikon: Fluent UI System Icons (Microsoft, MIT).").size(12.0).color(pal.text_secondary));
                     });
