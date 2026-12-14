@@ -21,6 +21,10 @@ pub enum Command {
         target: TargetPesan,
         ke: Vec<ChatId>,
     },
+    /// Minta ponsel mengirim ulang 50 pesan sebelum pesan tertua yang
+    /// tersimpan (`terbaru: false`), atau sebelum pesan terbaru (`true`,
+    /// untuk melengkapi pesan lama yang tersimpan tanpa lampiran/kutipan).
+    AmbilRiwayat { chat_id: ChatId, terbaru: bool },
     /// Ubah isi pesan teks milik sendiri.
     EditPesan { target: TargetPesan, text: String },
     /// Hapus pesan: untuk semua orang (pesan sendiri) atau untuk saya.

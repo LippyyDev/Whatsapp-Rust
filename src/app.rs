@@ -1380,7 +1380,7 @@ impl ObrolanApp {
         });
     }
 
-    fn chat_header(&self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
+    fn chat_header(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
         let Some(open) = &self.state.open else {
             return;
         };
@@ -1402,26 +1402,48 @@ impl ObrolanApp {
             open.kind == ChatKind::Group,
             pal,
         );
-        // Ikon aksi di kanan, seperti WhatsApp. Belum berfungsi: tampil redup.
+        // Ikon aksi di kanan, seperti WhatsApp. Panggilan dan cari belum
+        // berfungsi (redup); menu ⋮ aktif.
         let redup = pal.text_secondary.gamma_multiply(0.6);
-        let aksi: [(&str, GambarIkon); 4] = [
-            ("Panggilan video", icons::video),
-            ("Panggilan suara", icons::phone),
-            ("Cari di chat", icons::search),
-            ("Menu chat", icons::dots_vertical),
+        let aksi: [(&str, GambarIkon, bool); 4] = [
+            ("Panggilan video", icons::video, false),
+            ("Panggilan suara", icons::phone, false),
+            ("Cari di chat", icons::search, false),
+            ("Menu chat", icons::dots_vertical, true),
         ];
         let mut kanan_aksi = rect.right() - 12.0;
-        for (nama, gambar) in aksi.into_iter().rev() {
+        let mut pilihan_menu: Option<MenuHeader> = None;
+        let chat_ini = self.state.chats.iter().find(|c| c.id == open.id).cloned();
+        for (nama, gambar, aktif) in aksi.into_iter().rev() {
             let r = egui::Rect::from_center_size(
                 pos2(kanan_aksi - 20.0, rect.center().y),
                 vec2(40.0, 40.0),
             );
-            let resp = ui.interact(r, egui::Id::unique(("header", nama)), Sense::hover());
+            let sense = if aktif {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
+            let resp = ui.interact(r, egui::Id::unique(("header", nama)), sense);
             if resp.hovered() {
                 painter.circle_filled(r.center(), 20.0, pal.row_hover);
             }
-            gambar(&painter, r.center(), 22.0, redup);
-            resp.on_hover_text(format!("{nama}: belum tersedia di Obrolan"));
+            gambar(
+                &painter,
+                r.center(),
+                22.0,
+                if aktif { pal.text_secondary } else { redup },
+            );
+            if aktif {
+                egui::Popup::menu(&resp).show(|ui| {
+                    pilihan_menu = menu_header(ui, chat_ini.as_ref());
+                    if pilihan_menu.is_some() {
+                        ui.close();
+                    }
+                });
+            } else {
+                resp.on_hover_text(format!("{nama}: belum tersedia di Obrolan"));
+            }
             kanan_aksi -= 40.0;
         }
         let x = rect.left() + 16.0 + 40.0 + 14.0;
@@ -1449,6 +1471,20 @@ impl ObrolanApp {
             [rect.left_bottom(), rect.right_bottom()],
             egui::Stroke::new(1.0, pal.divider),
         );
+        let chat_id = open.id.clone();
+        match pilihan_menu {
+            Some(MenuHeader::Riwayat(terbaru)) => {
+                self.command(Command::AmbilRiwayat { chat_id, terbaru })
+            }
+            Some(MenuHeader::Pilih) => self.dipilih = Some(HashSet::new()),
+            Some(MenuHeader::Atur(aksi)) => self.command(Command::AturChat { chat_id, aksi }),
+            Some(MenuHeader::Tutup) => {
+                self.state.open = None;
+                self.dipilih = None;
+                self.balas = None;
+            }
+            None => {}
+        }
     }
 
     fn conversation(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
@@ -1490,6 +1526,8 @@ impl ObrolanApp {
         let Some(open) = &self.state.open else {
             return;
         };
+        let online = self.state.can_send();
+        let mut minta_lama = false;
         let names = &self.state.names;
         // Tepi responsif seperti WhatsApp Desktop; kanan diberi ruang untuk scrollbar.
         // Scrollbar menempel di tepi kanan panel (seperti WhatsApp), jadi
@@ -1508,6 +1546,24 @@ impl ObrolanApp {
                     })
                     .show(ui, |ui| {
                         ui.add_space(8.0);
+                        // Seperti WhatsApp: pesan yang lebih lama diambil dari ponsel.
+                        if online && !open.messages.is_empty() {
+                            ui.vertical_centered(|ui| {
+                                let tombol = egui::Button::new(
+                                    RichText::new(
+                                        "Klik untuk mengambil pesan lebih lama dari ponsel",
+                                    )
+                                    .size(12.5)
+                                    .color(pal.text_secondary),
+                                )
+                                .fill(pal.pill_bg)
+                                .corner_radius(8);
+                                if ui.add(tombol).clicked() {
+                                    minta_lama = true;
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
                         if open.messages.is_empty() {
                             ui.add_space(24.0);
                             ui.vertical_centered(|ui| {
@@ -1553,6 +1609,12 @@ impl ObrolanApp {
                         }
                     });
             });
+        if minta_lama && let Some(open) = &self.state.open {
+            self.command(Command::AmbilRiwayat {
+                chat_id: open.id.clone(),
+                terbaru: false,
+            });
+        }
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -2021,6 +2083,63 @@ fn chat_row(
         }
     }
     resp
+}
+
+/// Pilihan menu ⋮ di header chat.
+enum MenuHeader {
+    Riwayat(bool),
+    Pilih,
+    Atur(AksiChat),
+    Tutup,
+}
+
+fn menu_header(ui: &mut egui::Ui, chat: Option<&ChatSummary>) -> Option<MenuHeader> {
+    let warna = ui.visuals().text_color();
+    let mut pilih = None;
+    if ui
+        .button(theme::label_ikon(
+            ikon::UNDUH,
+            "Muat pesan lebih lama dari ponsel",
+            warna,
+        ))
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Riwayat(false));
+    }
+    if ui
+        .button(theme::label_ikon(
+            ikon::JAM,
+            "Perbarui pesan dari ponsel",
+            warna,
+        ))
+        .on_hover_text(
+            "Meminta ulang pesan dari ponsel untuk melengkapi foto, stiker, dan \
+             kutipan pada pesan yang tersimpan oleh versi lama.",
+        )
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Riwayat(true));
+    }
+    if ui
+        .button(theme::label_ikon(ikon::PILIH, "Pilih pesan", warna))
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Pilih);
+    }
+    if let Some(chat) = chat {
+        ui.separator();
+        if let Some(a) = menu_chat(ui, chat, format::now_secs()) {
+            pilih = Some(MenuHeader::Atur(a));
+        }
+    }
+    ui.separator();
+    if ui
+        .button(theme::label_ikon(ikon::TUTUP, "Tutup chat", warna))
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Tutup);
+    }
+    pilih
 }
 
 /// Baris "Diarsipkan" di atas daftar chat.

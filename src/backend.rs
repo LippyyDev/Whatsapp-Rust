@@ -696,6 +696,7 @@ async fn after_fatal(
             Command::SendText { .. }
             | Command::Reaksi { .. }
             | Command::Bintangi { .. }
+            | Command::AmbilRiwayat { .. }
             | Command::Teruskan { .. }
             | Command::EditPesan { .. }
             | Command::HapusPesan { .. } => emit.emit(BackendEvent::Notice(
@@ -1257,6 +1258,9 @@ async fn run_session(
                 Some(Command::Reaksi { target, emoji }) => {
                     sends.spawn(kirim_reaksi(client.clone(), shared.clone(), target, emoji));
                 }
+                Some(Command::AmbilRiwayat { chat_id, terbaru }) => {
+                    sends.spawn(ambil_riwayat(client.clone(), shared.clone(), chat_id, terbaru));
+                }
                 Some(Command::Bintangi { target, ya }) => {
                     sends.spawn(bintangi(client.clone(), shared.clone(), target, ya));
                 }
@@ -1447,6 +1451,37 @@ async fn kirim_reaksi(
         Err(e) => shared
             .emit
             .emit(BackendEvent::Notice(format!("Reaksi gagal dikirim: {e}"))),
+    }
+}
+
+/// Meminta riwayat sebuah chat dari ponsel (lewat permintaan data antar-
+/// perangkat). Jawabannya datang sebagai sinkronisasi riwayat biasa, yang
+/// menyimpan pesan baru dan melengkapi pesan lama.
+async fn ambil_riwayat(client: Arc<Client>, shared: Arc<Shared>, chat_id: String, terbaru: bool) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let id = chat_id.clone();
+    let jangkar = db(&shared.store, move |s| s.pesan_jangkar(&id, terbaru)).await;
+    let Ok(Some((msg_id, from_me, ts))) = jangkar else {
+        shared.emit.emit(BackendEvent::Notice(
+            "Belum ada pesan di chat ini untuk dijadikan titik awal.".into(),
+        ));
+        return;
+    };
+    let Ok(jid) = chat_id.parse::<Jid>() else {
+        return;
+    };
+    match client
+        .fetch_message_history(&jid, &msg_id, from_me, ts * 1000, 50)
+        .await
+    {
+        Ok(_) => shared.emit.emit(BackendEvent::Notice(
+            "Meminta pesan dari ponsel… Pastikan ponsel tersambung ke internet.".into(),
+        )),
+        Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
+            "Ponsel belum bisa dimintai pesan: {e}"
+        ))),
     }
 }
 

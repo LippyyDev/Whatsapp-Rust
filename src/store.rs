@@ -225,8 +225,22 @@ impl Store {
                      quote_sender, quote_text, flags,
                      media_kind, media_thumb, media_w, media_h, media_secs, media_name,
                      media_size, media_detail, media_anim, media_proto)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                         ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                        ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM messages WHERE chat_id = ?1 AND msg_id = ?2
+                       AND (sender = ?3 OR (sender LIKE '%@lid') <> (?3 LIKE '%@lid'))
+                 )",
+            )?;
+            // Pengirim yang sama bisa tercatat sebagai LID di satu salinan dan
+            // nomor di salinan lain; keduanya dianggap pesan yang sama. (Dua
+            // pengirim berbeda bertipe sama tetap dibedakan.) Kutipan dan tanda
+            // diteruskan yang belum tersimpan (versi lama) dilengkapi.
+            let mut lengkapi_kutipan = tx.prepare_cached(
+                "UPDATE messages SET quote_sender = ?3, quote_text = ?4, flags = flags | ?5
+                 WHERE chat_id = ?1 AND msg_id = ?2
+                   AND (sender = ?6 OR (sender LIKE '%@lid') <> (?6 LIKE '%@lid'))
+                   AND ((quote_text IS NULL AND ?4 IS NOT NULL) OR (flags & ?5) <> ?5)",
             )?;
             // Pesan lama yang tersimpan sebagai penanda teks ("[Stiker]") dan
             // datang lagi dengan lampirannya dilengkapi, tanpa dihitung baru.
@@ -235,7 +249,8 @@ impl Store {
                      media_kind = ?5, media_thumb = ?6, media_w = ?7, media_h = ?8,
                      media_secs = ?9, media_name = ?10, media_size = ?11,
                      media_detail = ?12, media_anim = ?13, media_proto = ?14
-                 WHERE chat_id = ?1 AND sender = ?2 AND msg_id = ?3 AND media_kind IS NULL",
+                 WHERE chat_id = ?1 AND msg_id = ?3 AND media_kind IS NULL
+                   AND (sender = ?2 OR (sender LIKE '%@lid') <> (?2 LIKE '%@lid'))",
             )?;
             let mut chat = tx.prepare_cached(
                 "INSERT INTO chats(id, kind, last_ts, preview) VALUES (?1, ?2, ?3, ?4)
@@ -272,6 +287,16 @@ impl Store {
                     md.is_some_and(|x| x.animasi),
                     item.media_proto.as_deref(),
                 ])?;
+                if n == 0 && (m.quote.is_some() || m.forwarded) {
+                    lengkapi_kutipan.execute(params![
+                        m.chat_id,
+                        m.id,
+                        m.quote.as_ref().map(|q| q.sender.as_str()),
+                        m.quote.as_ref().map(|q| q.text.as_str()),
+                        if m.forwarded { FLAG_DITERUSKAN } else { 0 },
+                        m.sender,
+                    ])?;
+                }
                 if n == 0
                     && let Some(x) = md
                 {
@@ -559,6 +584,28 @@ impl Store {
             )?
         };
         Ok(n > 0)
+    }
+
+    /// Pesan tertua (atau terbaru) sebuah chat sebagai jangkar permintaan
+    /// riwayat ke ponsel: (id, dari saya, detik).
+    pub fn pesan_jangkar(
+        &self,
+        chat_id: &str,
+        terbaru: bool,
+    ) -> StoreResult<Option<(String, bool, i64)>> {
+        let sql = if terbaru {
+            "SELECT msg_id, from_me, ts FROM messages WHERE chat_id = ?1
+             ORDER BY ts DESC, rowid DESC LIMIT 1"
+        } else {
+            "SELECT msg_id, from_me, ts FROM messages WHERE chat_id = ?1
+             ORDER BY ts ASC, rowid ASC LIMIT 1"
+        };
+        Ok(self
+            .conn
+            .query_row(sql, params![chat_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?)
     }
 
     /// Menandai/mencabut bintang sebuah pesan. `true` bila berubah.
@@ -1385,6 +1432,46 @@ mod tests {
         assert!(m.from_me && m.forwarded);
         assert_eq!(m.text, "penting");
         assert_eq!(s.load_chats().unwrap()[0].id, GRUP);
+    }
+
+    #[test]
+    fn pesan_lama_dilengkapi_kutipan_tanpa_duplikat() {
+        let mut s = Store::open_in_memory().unwrap();
+        // Versi lama menyimpan pesan grup tanpa kutipan, pengirimnya LID.
+        let mut lama = pesan(GRUP, "q1", 10, "Kencang memang", false);
+        lama.message.sender = "138@lid".into();
+        assert!(s.insert_message(&lama).unwrap());
+        // Datang lagi dari riwayat dengan kutipan, pengirimnya kini nomor.
+        let mut baru = lama.clone();
+        baru.message.sender = "62853@s.whatsapp.net".into();
+        baru.message.quote = Some(Quote {
+            sender: "555@lid".into(),
+            text: "@138 apaji ku blgg".into(),
+        });
+        assert!(!s.insert_message(&baru).unwrap());
+        let m = s.load_messages(GRUP, 10).unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].quote.as_ref().unwrap().text, "@138 apaji ku blgg");
+        // Kutipan yang sudah ada tidak ditimpa.
+        let mut lain = baru.clone();
+        lain.message.quote = Some(Quote {
+            sender: "x".into(),
+            text: "lain".into(),
+        });
+        s.insert_message(&lain).unwrap();
+        assert_eq!(
+            s.load_messages(GRUP, 10).unwrap()[0]
+                .quote
+                .as_ref()
+                .unwrap()
+                .text,
+            "@138 apaji ku blgg"
+        );
+        assert_eq!(
+            s.pesan_jangkar(GRUP, false).unwrap(),
+            Some(("q1".into(), false, 10))
+        );
+        assert_eq!(s.pesan_jangkar(BUDI, true).unwrap(), None);
     }
 
     #[test]
