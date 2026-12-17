@@ -904,6 +904,9 @@ async fn after_fatal(
             | Command::HapusChat { .. } => emit.emit(BackendEvent::Notice(
                 "Belum tersambung, pesan tidak dikirim.".into(),
             )),
+            Command::MintaKodeTautan { .. } => emit.emit(BackendEvent::KodeTautanGagal(
+                "Belum tersambung ke WhatsApp.".into(),
+            )),
             Command::Avatars(_)
             | Command::MuatInfoChat { .. }
             | Command::UnduhMedia { .. }
@@ -1384,10 +1387,10 @@ async fn blokir(client: Arc<Client>, shared: Arc<Shared>, jid: String, ya: bool)
     };
     match hasil {
         Ok(()) => {
-            shared.emit.emit(BackendEvent::Notice(if ya {
-                "Kontak diblokir.".into()
+            shared.emit.emit(BackendEvent::Kabar(if ya {
+                "Kontak diblokir".into()
             } else {
-                "Blokir kontak dibuka.".into()
+                "Blokir kontak dibuka".into()
             }));
             muat_info_chat(client, shared, jid).await;
         }
@@ -1411,7 +1414,7 @@ async fn keluar_grup(client: Arc<Client>, shared: Arc<Shared>, chat_id: String) 
             let _ = db(&shared.store, move |s| s.set_anggota(&id, &[])).await;
             shared
                 .emit
-                .emit(BackendEvent::Notice("Anda keluar dari grup.".into()));
+                .emit(BackendEvent::Kabar("Anda keluar dari grup".into()));
             shared.emit.emit(BackendEvent::Reload);
         }
         Err(e) => shared
@@ -1840,6 +1843,17 @@ async fn unduh_media_inti(
             let path = berkas.clone();
             tokio::task::spawn_blocking(move || {
                 let bytes = std::fs::read(&path).map_err(|e| format!("membaca berkas: {e}"))?;
+                if jenis == JenisMedia::Stiker
+                    && let Ok(Some((lebar, tinggi, bingkai))) =
+                        media::dekode_animasi(&bytes, media::SISI_ANIMASI)
+                {
+                    return Ok(HasilMedia::Animasi {
+                        lebar,
+                        tinggi,
+                        bingkai,
+                        berkas: path,
+                    });
+                }
                 let d = avatar::dekode_gambar(&bytes, sisi)?;
                 Ok(HasilMedia::Gambar {
                     lebar: d.lebar,
@@ -2049,6 +2063,20 @@ async fn run_session(
                 }
                 Some(Command::HapusPesan { target, untuk_semua, ts }) => {
                     sends.spawn(hapus_pesan(client.clone(), shared.clone(), target, untuk_semua, ts));
+                }
+                Some(Command::MintaKodeTautan { nomor }) => {
+                    let (client, shared) = (client.clone(), shared.clone());
+                    sends.spawn(async move {
+                        let opsi = whatsapp_rust::pair_code::PairCodeOptions {
+                            phone_number: nomor,
+                            ..Default::default()
+                        };
+                        let kabar = match client.pair_with_code(opsi).await {
+                            Ok(kode) => BackendEvent::KodeTautan(kode),
+                            Err(e) => BackendEvent::KodeTautanGagal(e.to_string()),
+                        };
+                        shared.emit.emit(kabar);
+                    });
                 }
                 Some(Command::PilihPolling { target, pilihan }) => {
                     sends.spawn(pilih_polling(client.clone(), shared.clone(), target, pilihan));

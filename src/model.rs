@@ -164,6 +164,8 @@ pub enum JenisMedia {
     Kontak = 8,
     Polling = 9,
     Gif = 10,
+    /// Pratinjau tautan (judul, deskripsi, gambar kecil) pada pesan teks.
+    Tautan = 11,
 }
 
 impl JenisMedia {
@@ -183,6 +185,7 @@ impl JenisMedia {
             8 => Self::Kontak,
             9 => Self::Polling,
             10 => Self::Gif,
+            11 => Self::Tautan,
             _ => return None,
         })
     }
@@ -200,6 +203,7 @@ impl JenisMedia {
             Self::Kontak => "Kontak",
             Self::Polling => "Polling",
             Self::Gif => "GIF",
+            Self::Tautan => "Tautan",
         }
     }
 
@@ -216,13 +220,17 @@ impl JenisMedia {
             Self::Kontak => "👤",
             Self::Polling => "📊",
             Self::Gif => "🎞️",
+            Self::Tautan => "🔗",
         }
     }
 
     /// Lampiran yang berupa berkas terenkripsi di server WhatsApp dan bisa
     /// diunduh (lokasi, kontak, dan polling tidak).
     pub fn bisa_diunduh(self) -> bool {
-        !matches!(self, Self::Lokasi | Self::Kontak | Self::Polling)
+        !matches!(
+            self,
+            Self::Lokasi | Self::Kontak | Self::Polling | Self::Tautan
+        )
     }
 
     /// Diunduh otomatis saat terlihat, seperti pengaturan bawaan WhatsApp
@@ -259,6 +267,10 @@ impl InfoMedia {
     /// Teks ringkas untuk daftar chat, mis. "📷 Foto" atau "📄 laporan.pdf".
     pub fn ringkasan(&self, keterangan: &str) -> String {
         let keterangan = keterangan.trim();
+        // Pesan bertautan ditampilkan sebagai teks biasa.
+        if self.jenis == JenisMedia::Tautan {
+            return keterangan.to_owned();
+        }
         let isi = match self.jenis {
             JenisMedia::Dokumen | JenisMedia::Kontak | JenisMedia::Lokasi | JenisMedia::Polling
                 if keterangan.is_empty() =>
@@ -482,6 +494,69 @@ pub fn hasil_polling(
         }
     }
     (jumlah, milik_saya, pemilih)
+}
+
+/// Isi berkas ekspor chat (teks), satu pesan per baris seperti ekspor
+/// WhatsApp: `17/12/26 14.05 - Nama: teks`. Lampiran tidak disertakan.
+pub fn teks_ekspor(
+    judul: &str,
+    pesan: &[ChatMessage],
+    kind: ChatKind,
+    names: &NameBook,
+    offset: i32,
+) -> String {
+    let mut out = format!("Chat WhatsApp dengan {judul}\nDiekspor dari RustWA\n\n");
+    for m in pesan {
+        let siapa = if m.from_me {
+            "Anda".to_owned()
+        } else if kind == ChatKind::Group {
+            display_sender(m, names)
+        } else {
+            judul.to_owned()
+        };
+        let isi = if m.deleted {
+            m.preview()
+        } else if let Some(media) = m.media.as_deref() {
+            let teks = media.ringkasan(&m.text);
+            if media.jenis == JenisMedia::Polling {
+                let opsi = media.detail.as_deref().unwrap_or("").replace('\n', " / ");
+                format!("{teks} ({opsi})")
+            } else if media.jenis.bisa_diunduh() {
+                format!("{teks} <lampiran tidak disertakan>")
+            } else {
+                teks
+            }
+        } else {
+            m.text.clone()
+        };
+        out.push_str(&format!(
+            "{} - {}: {}\n",
+            crate::format::tanggal_jam(m.timestamp, offset),
+            siapa,
+            isi
+        ));
+    }
+    out
+}
+
+/// Nama berkas aman untuk Windows dari judul chat.
+pub fn nama_berkas_aman(judul: &str) -> String {
+    let bersih: String = judul
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let bersih = bersih.trim().trim_end_matches('.').to_owned();
+    if bersih.is_empty() {
+        "chat".to_owned()
+    } else {
+        bersih.chars().take(80).collect()
+    }
 }
 
 /// Teks pengganti untuk pesan yang dihapus.
@@ -880,6 +955,40 @@ pub fn preview_text(text: &str, from_me: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ekspor_chat_menulis_satu_baris_per_pesan() {
+        let names = NameBook::new();
+        let mut a = ChatMessage {
+            id: "1".into(),
+            chat_id: "62811@s.whatsapp.net".into(),
+            sender: "62811@s.whatsapp.net".into(),
+            text: "Halo".into(),
+            timestamp: 1_797_157_800,
+            ..Default::default()
+        };
+        let mut b = a.clone();
+        b.from_me = true;
+        b.text = "liburan".into();
+        b.media = Some(Box::new(InfoMedia {
+            jenis: JenisMedia::Gambar,
+            ..Default::default()
+        }));
+        a.id = "0".into();
+        let teks = teks_ekspor("Budi", &[a, b], ChatKind::Direct, &names, 7 * 3600);
+        assert!(teks.starts_with("Chat WhatsApp dengan Budi"));
+        assert!(teks.contains("13/12/26 17.30 - Budi: Halo\n"));
+        assert!(teks.contains("- Anda: 📷 liburan <lampiran tidak disertakan>"));
+    }
+
+    #[test]
+    fn nama_berkas_membuang_karakter_terlarang() {
+        assert_eq!(
+            nama_berkas_aman("Tim: Proyek/Kantor?"),
+            "Tim_ Proyek_Kantor_"
+        );
+        assert_eq!(nama_berkas_aman("  ...  "), "chat");
+    }
 
     #[test]
     fn mengenali_jenis_chat_dari_jid() {

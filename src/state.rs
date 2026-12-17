@@ -90,6 +90,10 @@ pub struct AppState {
     pub profil: Option<crate::pengaturan::ProfilSaya>,
     /// JID akun sendiri (nomor dan LID).
     pub saya: Vec<String>,
+    /// Kabar berhasil yang belum ditampilkan (toast).
+    pub kabar: Option<String>,
+    /// Kode tautan lewat nomor telepon: `Some(Ok(kode))` atau galatnya.
+    pub kode_tautan: Option<Result<String, String>>,
     /// Info chat yang sudah dimuat (panel info).
     pub info_chat: std::collections::HashMap<String, crate::model::InfoChat>,
     /// Anggota grup yang diketahui (dari penyimpanan atau server).
@@ -125,6 +129,8 @@ impl AppState {
             mengetik: std::collections::HashMap::new(),
             profil: None,
             saya: Vec::new(),
+            kabar: None,
+            kode_tautan: None,
             info_chat: std::collections::HashMap::new(),
             anggota: std::collections::HashMap::new(),
             privasi: Vec::new(),
@@ -346,6 +352,8 @@ impl AppState {
             BackendEvent::PanggilanBerubah => self.bagian_berubah = true,
             BackendEvent::Profil(p) => self.profil = Some(p),
             BackendEvent::Saya(ids) => self.saya = ids,
+            BackendEvent::KodeTautan(kode) => self.kode_tautan = Some(Ok(kode)),
+            BackendEvent::KodeTautanGagal(e) => self.kode_tautan = Some(Err(e)),
             BackendEvent::InfoChat(info) => {
                 if info.chat_id.ends_with("@g.us") {
                     self.anggota
@@ -394,6 +402,7 @@ impl AppState {
                 self.history_progress = if percent >= 100 { None } else { Some(percent) };
             }
             BackendEvent::Notice(text) => self.notice = Some(text),
+            BackendEvent::Kabar(text) => self.kabar = Some(text),
             BackendEvent::Fatal(text) => self.phase = Phase::Fatal(text),
         }
         effects

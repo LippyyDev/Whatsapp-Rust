@@ -118,6 +118,11 @@ pub enum Command {
         pilihan: Vec<String>,
         banyak: bool,
     },
+    /// Minta kode tautan 8 karakter untuk menautkan lewat nomor telepon
+    /// (nomor berkode negara, hanya angka).
+    MintaKodeTautan {
+        nomor: String,
+    },
     /// Muat info chat: info dan status blokir kontak, atau metadata grup.
     MuatInfoChat {
         chat_id: ChatId,
@@ -181,6 +186,10 @@ pub enum BackendEvent {
     },
     /// Profil sendiri.
     Profil(crate::pengaturan::ProfilSaya),
+    /// Kode tautan untuk dimasukkan di ponsel (menautkan lewat nomor).
+    KodeTautan(String),
+    /// Kode tautan gagal diminta.
+    KodeTautanGagal(String),
     /// JID akun sendiri (nomor dan LID), diketahui setelah tersambung.
     Saya(Vec<String>),
     /// Info sebuah chat untuk panel info.
@@ -277,6 +286,8 @@ pub enum BackendEvent {
     HistoryProgress(u32),
     /// Informasi atau galat ringan untuk ditampilkan ke pengguna.
     Notice(String),
+    /// Kabar berhasil (mis. "Kontak diblokir"), tampil sebentar di bawah.
+    Kabar(String),
     /// Galat yang menghentikan sesi; butuh `Restart` atau `Quit`.
     Fatal(String),
 }

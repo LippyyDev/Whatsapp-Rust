@@ -138,6 +138,27 @@ fn teks_opsi(s: &Option<String>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Pratinjau tautan yang dibuat pengirim (judul, deskripsi, gambar kecil).
+/// `detail` berisi alamat lalu deskripsinya.
+fn pratinjau_tautan(base: &wa::Message) -> Option<InfoMedia> {
+    let ext = base.extended_text_message.as_option()?;
+    let judul = teks_opsi(&ext.title);
+    let alamat = teks_opsi(&ext.matched_text)?;
+    if judul.is_none() && ext.jpeg_thumbnail.is_none() {
+        return None;
+    }
+    let deskripsi = teks_opsi(&ext.description).unwrap_or_default();
+    Some(InfoMedia {
+        jenis: JenisMedia::Tautan,
+        thumb: ext.jpeg_thumbnail.clone().filter(|t| !t.is_empty()),
+        lebar: ext.thumbnail_width.unwrap_or(0),
+        tinggi: ext.thumbnail_height.unwrap_or(0),
+        nama: judul,
+        detail: Some(format!("{alamat}\n{deskripsi}")),
+        ..Default::default()
+    })
+}
+
 /// Membaca isi pesan. `None` untuk jenis yang memang tidak ditampilkan
 /// (reaksi, hapus/edit pesan, kunci enkripsi, dll).
 pub fn isi_pesan(message: &wa::Message) -> Option<IsiPesan> {
@@ -146,6 +167,7 @@ pub fn isi_pesan(message: &wa::Message) -> Option<IsiPesan> {
     if let Some(text) = message.text_content() {
         return Some(IsiPesan {
             teks: text.to_owned(),
+            media: pratinjau_tautan(message.get_base_message()),
             ..Default::default()
         });
     }

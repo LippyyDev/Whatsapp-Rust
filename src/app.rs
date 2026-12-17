@@ -136,6 +136,13 @@ pub struct RustWaApp {
     info_diminta: HashSet<String>,
     /// Dialog "Buat polling" yang sedang terbuka.
     dialog_polling: Option<DialogPolling>,
+    /// Toast yang sedang tampil dan sejak kapan.
+    toast: Option<(String, Instant)>,
+    /// Hasil ekspor chat yang sedang berjalan (dialog simpan berkas).
+    ekspor: Option<std::sync::mpsc::Receiver<Option<Result<PathBuf, String>>>>,
+    /// Mode tautkan dengan nomor telepon: isian nomornya dan apakah kode
+    /// sedang diminta.
+    tautan_nomor: Option<(String, bool)>,
 }
 
 /// Isi dialog buat polling.
@@ -273,6 +280,9 @@ impl RustWaApp {
             konfirmasi: None,
             info_diminta: HashSet::new(),
             dialog_polling: None,
+            tautan_nomor: None,
+            ekspor: None,
+            toast: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -703,7 +713,40 @@ impl RustWaApp {
                     gambar,
                     egui::TextureOptions::LINEAR,
                 );
-                MediaSlot::Gambar { tekstur, berkas }
+                MediaSlot::Gambar {
+                    tekstur,
+                    berkas,
+                    animasi: None,
+                }
+            }
+            HasilMedia::Animasi {
+                lebar,
+                tinggi,
+                bingkai,
+                berkas,
+            } => {
+                let mut tekstur = Vec::with_capacity(bingkai.len());
+                let mut jeda = Vec::with_capacity(bingkai.len());
+                for (i, (rgba, j)) in bingkai.iter().enumerate() {
+                    let gambar = egui::ColorImage::from_rgba_unmultiplied([lebar, tinggi], rgba);
+                    tekstur.push(ctx.load_texture(
+                        format!("media-{chat_id}-{msg_id}-{i}"),
+                        gambar,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                    jeda.push(*j);
+                }
+                match tekstur.first().cloned() {
+                    Some(pertama) => MediaSlot::Gambar {
+                        tekstur: pertama,
+                        berkas,
+                        animasi: Some(std::sync::Arc::new(crate::media::Animasi {
+                            bingkai: tekstur,
+                            jeda,
+                        })),
+                    },
+                    None => MediaSlot::Gagal("stiker kosong".into()),
+                }
             }
             HasilMedia::Berkas(berkas) => MediaSlot::Berkas(berkas),
             HasilMedia::Gagal(e) => MediaSlot::Gagal(e),
@@ -910,6 +953,103 @@ impl RustWaApp {
                 );
             }
             let hasil = dialog.pick_files().unwrap_or_default();
+            let _ = tx.send(hasil);
+        });
+    }
+
+    /// Toast di bawah tengah jendela, seperti WhatsApp Desktop; hilang
+    /// sendiri setelah beberapa detik.
+    fn gambar_toast(&mut self, ctx: &egui::Context) {
+        if let Some(k) = self.state.kabar.take() {
+            self.toast = Some((k, Instant::now()));
+        }
+        let Some((teks, sejak)) = &self.toast else {
+            return;
+        };
+        const LAMA: f32 = 4.0;
+        let umur = sejak.elapsed().as_secs_f32();
+        if umur > LAMA {
+            self.toast = None;
+            return;
+        }
+        // Memudar di setengah detik terakhir.
+        let alfa = ((LAMA - umur) / 0.5).clamp(0.0, 1.0);
+        let pal = Palette::of(ctx.global_style().visuals.dark_mode);
+        egui::Area::new(egui::Id::unique("toast"))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -86.0))
+            .interactable(false)
+            .order(egui::Order::Tooltip)
+            .show(ctx, |ui| {
+                ui.set_opacity(alfa);
+                egui::Frame::new()
+                    .fill(if pal.dark {
+                        Color32::from_rgb(233, 237, 239)
+                    } else {
+                        Color32::from_rgb(32, 44, 51)
+                    })
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(18, 12))
+                    .shadow(egui::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: Color32::from_black_alpha(60),
+                    })
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(teks.as_str()).size(14.0).color(if pal.dark {
+                            Color32::from_rgb(17, 27, 33)
+                        } else {
+                            Color32::WHITE
+                        }));
+                    });
+            });
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
+    /// Ekspor seluruh pesan chat yang terbuka ke berkas teks pilihan pengguna.
+    fn ekspor_chat(&mut self) {
+        let Some(open) = &self.state.open else {
+            return;
+        };
+        if self.ekspor.is_some() {
+            return;
+        }
+        let judul = self.state.title_of(&open.id, open.kind);
+        let pesan = match lock_store(&self.store).load_messages(&open.id, 1_000_000) {
+            Ok(p) => p,
+            Err(e) => {
+                self.state
+                    .apply(BackendEvent::Notice(format!("Chat gagal diekspor: {e}")));
+                return;
+            }
+        };
+        let isi = crate::model::teks_ekspor(
+            &judul,
+            &pesan,
+            open.kind,
+            &self.state.names,
+            format::local_offset_secs(),
+        );
+        let nama = format!(
+            "Chat WhatsApp dengan {}.txt",
+            crate::model::nama_berkas_aman(&judul)
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.ekspor = Some(rx);
+        std::thread::spawn(move || {
+            let tujuan = rfd::FileDialog::new()
+                .set_title("Ekspor chat")
+                .set_file_name(&nama)
+                .add_filter("Teks", &["txt"])
+                .save_file();
+            let hasil = tujuan.map(|path| {
+                // BOM UTF-8 supaya Notepad lama membaca emoji dan huruf dengan benar.
+                let mut data = vec![0xEF, 0xBB, 0xBF];
+                data.extend_from_slice(isi.replace('\n', "\r\n").as_bytes());
+                std::fs::write(&path, data)
+                    .map(|()| path)
+                    .map_err(|e| e.to_string())
+            });
             let _ = tx.send(hasil);
         });
     }
@@ -1810,6 +1950,31 @@ impl RustWaApp {
         self.dialog_konfirmasi_ui(ui.ctx(), &pal);
         self.dialog_polling_ui(ui.ctx(), &pal);
         self.dialog_teruskan_ui(ui.ctx(), &pal);
+        if let Some(rx) = &self.ekspor {
+            match rx.try_recv() {
+                Ok(hasil) => {
+                    self.ekspor = None;
+                    match hasil {
+                        Some(Ok(path)) => {
+                            self.state.apply(BackendEvent::Kabar(format!(
+                                "Chat diekspor ke {}",
+                                path.display()
+                            )));
+                        }
+                        Some(Err(e)) => {
+                            self.state
+                                .apply(BackendEvent::Notice(format!("Chat gagal diekspor: {e}")));
+                        }
+                        None => {}
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.ekspor = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+        }
         // Berkas dari dialog pilih berkas, atau yang diseret ke jendela.
         if let Some(rx) = &self.pilih_berkas {
             match rx.try_recv() {
@@ -1918,10 +2083,25 @@ impl RustWaApp {
                             ui.add_space(18.0);
 
                             match &phase {
+                                Phase::Pairing { .. } if self.tautan_nomor.is_some() => {
+                                    self.tautan_dengan_nomor(ui, pal);
+                                }
                                 Phase::Pairing { qr: Some(code), .. } => {
                                     self.draw_qr(ui, code, 280.0);
                                     ui.add_space(16.0);
                                     Self::pairing_steps(ui, pal);
+                                    ui.add_space(10.0);
+                                    if ui
+                                        .link(
+                                            RichText::new("Tautkan dengan nomor telepon")
+                                                .color(pal.accent)
+                                                .size(14.5),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.tautan_nomor = Some((String::new(), false));
+                                        self.state.kode_tautan = None;
+                                    }
                                 }
                                 Phase::Pairing { expired: true, .. } => {
                                     ui.label(
@@ -1985,6 +2165,161 @@ impl RustWaApp {
                         });
                     });
             });
+    }
+
+    /// Menyetel mode tautan nomor telepon (pratinjau dan uji).
+    pub fn set_tautan_nomor(&mut self, nomor: Option<&str>) {
+        self.tautan_nomor = nomor.map(|n| (n.to_owned(), false));
+    }
+
+    /// Tautkan dengan nomor telepon: isi nomor, lalu tampilkan kode 8
+    /// karakter untuk dimasukkan di ponsel.
+    fn tautan_dengan_nomor(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let mut kembali = false;
+        match self.state.kode_tautan.clone() {
+            Some(Ok(kode)) => {
+                ui.label(
+                    RichText::new("Masukkan kode ini di ponsel")
+                        .font(theme::font_semibold(17.0))
+                        .color(pal.text),
+                );
+                ui.add_space(14.0);
+                // Kode dalam kotak-kotak, dipisah tanda hubung di tengah.
+                let huruf: Vec<char> = kode.chars().filter(|c| c.is_alphanumeric()).collect();
+                let sisi = 40.0;
+                let jarak = 6.0;
+                let lebar = huruf.len() as f32 * (sisi + jarak) + 18.0;
+                let (rect, _) = ui.allocate_exact_size(vec2(lebar, sisi + 8.0), Sense::hover());
+                let p = ui.painter();
+                let mut x = rect.left();
+                for (i, c) in huruf.iter().enumerate() {
+                    if i == 4 {
+                        p.text(
+                            pos2(x + 6.0, rect.center().y),
+                            Align2::CENTER_CENTER,
+                            "-",
+                            theme::font_semibold(22.0),
+                            pal.text_secondary,
+                        );
+                        x += 18.0;
+                    }
+                    let kotak =
+                        egui::Rect::from_min_size(pos2(x, rect.top()), vec2(sisi, sisi + 8.0));
+                    p.rect_filled(kotak, 8.0, pal.input_bg);
+                    p.text(
+                        kotak.center(),
+                        Align2::CENTER_CENTER,
+                        c,
+                        theme::font_semibold(24.0),
+                        pal.text,
+                    );
+                    x += sisi + jarak;
+                }
+                ui.add_space(18.0);
+                ui.set_max_width(440.0);
+                for (i, langkah) in [
+                    "Buka WhatsApp di ponsel Anda",
+                    "Ketuk Menu ⋮ atau Pengaturan, lalu Perangkat tertaut",
+                    "Ketuk Tautkan perangkat, lalu Tautkan dengan nomor telepon saja",
+                    "Masukkan kode di atas di ponsel Anda",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    ui.label(
+                        RichText::new(format!("{}. {langkah}", i + 1))
+                            .size(14.0)
+                            .color(pal.text_secondary),
+                    );
+                }
+            }
+            hasil => {
+                ui.label(
+                    RichText::new("Masukkan nomor telepon")
+                        .font(theme::font_semibold(17.0))
+                        .color(pal.text),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Nomor akun WhatsApp yang akan ditautkan ke RustWA.")
+                        .size(13.5)
+                        .color(pal.text_secondary),
+                );
+                ui.add_space(12.0);
+                let Some((mut isian, diminta)) = self.tautan_nomor.clone() else {
+                    return;
+                };
+                let diminta = diminta && hasil.is_none();
+                let mut minta = false;
+                let jid = crate::model::jid_dari_nomor(&isian);
+                ui.allocate_ui(vec2(320.0, 44.0), |ui| {
+                    egui::Frame::new()
+                        .fill(pal.input_bg)
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.add_enabled(
+                                !diminta,
+                                egui::TextEdit::singleline(&mut isian)
+                                    .frame(egui::Frame::NONE)
+                                    .hint_text("mis. 0812 3456 7890")
+                                    .font(theme::font(17.0))
+                                    .desired_width(290.0),
+                            );
+                        });
+                });
+                ui.add_space(4.0);
+                let ket = match (&jid, &hasil) {
+                    (_, Some(Err(e))) => {
+                        RichText::new(format!("Gagal meminta kode: {e}")).color(pal.danger)
+                    }
+                    (Some(j), _) => {
+                        RichText::new(crate::model::format_nomor(crate::model::jid_user(j)))
+                            .color(pal.text_secondary)
+                    }
+                    (None, _) => RichText::new(
+                        "Nomor Indonesia boleh diawali 0; nomor lain diawali kode negara.",
+                    )
+                    .color(pal.text_secondary),
+                };
+                ui.label(ket.size(12.5));
+                ui.add_space(12.0);
+                if diminta {
+                    ui.spinner();
+                    ui.label(RichText::new("Meminta kode…").color(pal.text_secondary));
+                } else if ui
+                    .add_enabled_ui(
+                        jid.is_some() && matches!(self.state.phase, Phase::Pairing { .. }),
+                        |ui| primary_button(ui, pal, "Berikutnya"),
+                    )
+                    .inner
+                    .clicked()
+                    && let Some(j) = &jid
+                {
+                    self.state.kode_tautan = None;
+                    self.command(Command::MintaKodeTautan {
+                        nomor: crate::model::jid_user(j).to_owned(),
+                    });
+                    minta = true;
+                }
+                self.tautan_nomor = Some((isian, diminta || minta));
+            }
+        }
+        ui.add_space(14.0);
+        if ui
+            .link(
+                RichText::new("Tautkan dengan kode QR")
+                    .color(pal.accent)
+                    .size(14.5),
+            )
+            .clicked()
+        {
+            kembali = true;
+        }
+        if kembali {
+            self.tautan_nomor = None;
+            self.state.kode_tautan = None;
+        }
     }
 
     /// Petunjuk saat koneksi lama atau gagal: galat terakhir dari pustaka,
@@ -3072,6 +3407,7 @@ impl RustWaApp {
         }
         match pilihan_menu {
             Some(MenuHeader::Info) => self.jalankan_aksi_panel(AksiPanel::KeInfo),
+            Some(MenuHeader::Ekspor) => self.ekspor_chat(),
             Some(MenuHeader::Cari) => self.buka_panel(PanelKanan::cari()),
             Some(MenuHeader::Berbintang) => self.jalankan_aksi_panel(AksiPanel::KeBerbintang),
             Some(MenuHeader::Kosongkan) => {
@@ -3520,6 +3856,7 @@ impl eframe::App for RustWaApp {
             self.tema_bilah_judul = Some(gelap);
         }
         self.show(ui);
+        self.gambar_toast(ui.ctx());
         // Jumlah chat belum dibaca di judul jendela (terlihat di taskbar).
         let belum = self.state.unread_chat_count();
         if self.judul_belum_dibaca != Some(belum) {
@@ -3807,6 +4144,7 @@ enum MenuHeader {
     Atur(AksiChat),
     Kosongkan,
     Hapus,
+    Ekspor,
     Tutup,
 }
 
@@ -3872,6 +4210,13 @@ fn menu_header(ui: &mut egui::Ui, chat: Option<&ChatSummary>) -> Option<MenuHead
         if let Some(a) = menu_chat(ui, chat, format::now_secs()) {
             pilih = Some(MenuHeader::Atur(a));
         }
+    }
+    if ui
+        .button(theme::label_ikon(ikon::EKSPOR, "Ekspor chat", warna))
+        .on_hover_text("Simpan semua pesan chat ini sebagai berkas teks (.txt)")
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Ekspor);
     }
     ui.separator();
     if ui

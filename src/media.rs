@@ -20,10 +20,81 @@ pub enum HasilMedia {
         rgba: Vec<u8>,
         berkas: PathBuf,
     },
+    /// Stiker bergerak: bingkai-bingkai RGBA (ukuran sama) dan jedanya (ms).
+    Animasi {
+        lebar: usize,
+        tinggi: usize,
+        bingkai: Vec<(Vec<u8>, u32)>,
+        berkas: PathBuf,
+    },
     /// Berkas siap di disk (video, audio, dokumen).
     Berkas(PathBuf),
     /// Gagal; pesannya untuk ditampilkan.
     Gagal(String),
+}
+
+/// Sisi terpanjang stiker bergerak (lebih kecil supaya hemat memori).
+pub const SISI_ANIMASI: u32 = 200;
+/// Paling banyak bingkai stiker bergerak yang disimpan.
+pub const MAKS_BINGKAI: usize = 90;
+
+/// Mendekode WebP bergerak menjadi bingkai-bingkai. `Ok(None)` bila bukan
+/// gambar bergerak (atau hanya satu bingkai).
+#[allow(clippy::type_complexity)]
+pub fn dekode_animasi(
+    bytes: &[u8],
+    maks_sisi: u32,
+) -> Result<Option<(usize, usize, Vec<(Vec<u8>, u32)>)>, String> {
+    use image::AnimationDecoder;
+    let Ok(dekoder) = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes)) else {
+        return Ok(None);
+    };
+    if !dekoder.has_animation() {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    let mut ukuran = (0usize, 0usize);
+    for bingkai in dekoder.into_frames().take(MAKS_BINGKAI) {
+        let bingkai = bingkai.map_err(|e| e.to_string())?;
+        let (num, den) = bingkai.delay().numer_denom_ms();
+        // Jeda 0 atau sangat kecil diperlakukan 100 ms, seperti peramban.
+        let jeda = num.checked_div(den).unwrap_or(100);
+        let jeda = if jeda < 20 { 100 } else { jeda.min(5000) };
+        let mut gambar = image::DynamicImage::ImageRgba8(bingkai.into_buffer());
+        if gambar.width().max(gambar.height()) > maks_sisi {
+            gambar = gambar.resize(maks_sisi, maks_sisi, image::imageops::FilterType::Triangle);
+        }
+        let rgba = gambar.to_rgba8();
+        ukuran = (rgba.width() as usize, rgba.height() as usize);
+        out.push((rgba.into_raw(), jeda));
+    }
+    if out.len() < 2 {
+        return Ok(None);
+    }
+    Ok(Some((ukuran.0, ukuran.1, out)))
+}
+
+/// Stiker bergerak yang siap ditampilkan: tekstur tiap bingkai dan jedanya.
+pub struct Animasi {
+    pub bingkai: Vec<egui::TextureHandle>,
+    pub jeda: Vec<u32>,
+}
+
+impl Animasi {
+    /// Bingkai yang tampil pada waktu `detik` (sejak aplikasi mulai), dan
+    /// berapa milidetik lagi bingkai berikutnya.
+    pub fn pada(&self, detik: f64) -> (&egui::TextureHandle, u32) {
+        let total: u64 = self.jeda.iter().map(|&j| u64::from(j)).sum::<u64>().max(1);
+        let mut t = (detik * 1000.0) as u64 % total;
+        for (i, &j) in self.jeda.iter().enumerate() {
+            let j = u64::from(j);
+            if t < j {
+                return (&self.bingkai[i], (j - t) as u32);
+            }
+            t -= j;
+        }
+        (&self.bingkai[0], 100)
+    }
 }
 
 /// Batas ukuran unduhan satu lampiran (WhatsApp sendiri membatasi 2 GB untuk
@@ -185,6 +256,8 @@ pub enum MediaSlot {
     Gambar {
         tekstur: egui::TextureHandle,
         berkas: PathBuf,
+        /// Bingkai-bingkai stiker bergerak (tekstur pertama = `tekstur`).
+        animasi: Option<std::sync::Arc<Animasi>>,
     },
     /// Berkas siap di disk (video, audio, dokumen).
     Berkas(PathBuf),
@@ -254,6 +327,59 @@ impl MediaView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animasi_memilih_bingkai_menurut_waktu() {
+        let ctx = egui::Context::default();
+        let t = |n: &str| {
+            ctx.load_texture(
+                n,
+                egui::ColorImage::filled([1, 1], egui::Color32::RED),
+                Default::default(),
+            )
+        };
+        let a = Animasi {
+            bingkai: vec![t("a"), t("b")],
+            jeda: vec![100, 200],
+        };
+        let (b, sisa) = a.pada(0.05);
+        assert_eq!((b.name(), sisa), ("a".to_owned(), 50));
+        let (b, sisa) = a.pada(0.15);
+        assert_eq!((b.name(), sisa), ("b".to_owned(), 150));
+        // Berulang setelah 300 ms.
+        let (b, sisa) = a.pada(0.31);
+        assert_eq!((b.name(), sisa), ("a".to_owned(), 90));
+    }
+
+    #[test]
+    fn webp_bergerak_didekode_menjadi_bingkai() {
+        // WebP 8x8 dua bingkai (merah 100 ms, biru 200 ms), dibuat dengan Pillow.
+        const ANIM: &[u8] = &[
+            82, 73, 70, 70, 132, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 88, 10, 0, 0, 0, 2, 0, 0, 0,
+            7, 0, 0, 7, 0, 0, 65, 78, 73, 77, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 78, 77, 70, 40, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 7, 0, 0, 100, 0, 0, 2, 86, 80, 56, 76, 15, 0, 0, 0,
+            47, 7, 192, 1, 0, 7, 16, 253, 143, 254, 7, 34, 162, 255, 1, 0, 65, 78, 77, 70, 40, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 7, 0, 0, 200, 0, 0, 0, 86, 80, 56, 76, 15, 0, 0, 0,
+            47, 7, 192, 1, 0, 7, 16, 209, 255, 254, 7, 34, 162, 255, 1, 0,
+        ];
+        let (l, t, bingkai) = dekode_animasi(ANIM, 100).unwrap().unwrap();
+        assert_eq!((l, t), (8, 8));
+        assert_eq!(bingkai.len(), 2);
+        assert_eq!(bingkai[0].1, 100);
+        assert_eq!(bingkai[1].1, 200);
+        assert_eq!(&bingkai[0].0[..4], &[255, 0, 0, 255]);
+        assert_eq!(&bingkai[1].0[..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn gambar_diam_bukan_animasi() {
+        let mut png = Vec::new();
+        image::RgbaImage::new(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(dekode_animasi(&png, 100), Ok(None));
+        assert_eq!(dekode_animasi(b"bukan gambar", 100), Ok(None));
+    }
 
     #[test]
     fn ekstensi_dari_nama_lalu_mime_lalu_jenis() {

@@ -1090,6 +1090,7 @@ fn kotak_media(
             }
             atas.unwrap_or(rect)
         }
+        JenisMedia::Tautan => kartu_tautan(ui, pal, view, msg, m, lebar),
         JenisMedia::Polling => {
             let opsi: Vec<&str> = m.detail.as_deref().unwrap_or("").lines().collect();
             let (jumlah, milik_saya, pemilih) = crate::model::hasil_polling(&opsi, &msg.suara);
@@ -1345,6 +1346,99 @@ fn kotak_media(
     }
 }
 
+/// Kartu pratinjau tautan di atas teks pesan: gambar kecil, judul,
+/// deskripsi, dan nama situs. Klik membuka tautannya.
+fn kartu_tautan(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    view: &AvatarView,
+    msg: &ChatMessage,
+    m: &InfoMedia,
+    lebar: f32,
+) -> egui::Rect {
+    let detail = m.detail.as_deref().unwrap_or("");
+    let (alamat, deskripsi) = detail.split_once('\n').unwrap_or((detail, ""));
+    let situs = alamat
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("www.")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    let tekstur = view
+        .media
+        .and_then(|mv| mv.thumb(ui.ctx(), &msg.chat_id, &msg.id, m.thumb.as_deref()));
+    let lebar = lebar.max(240.0);
+    let sisi = if tekstur.is_some() { 76.0 } else { 0.0 };
+    let x_teks = if tekstur.is_some() { sisi + 10.0 } else { 10.0 };
+    let lebar_teks = lebar - x_teks - 10.0;
+    let mut job_judul = theme::job_teks(
+        m.nama.as_deref().unwrap_or(&situs),
+        theme::font_semibold(13.5),
+        pal.text,
+        lebar_teks,
+    );
+    job_judul.wrap.max_rows = 2;
+    job_judul.wrap.overflow_character = Some('…');
+    let g_judul = ui.painter().layout_job(job_judul);
+    let g_desk = (!deskripsi.trim().is_empty()).then(|| {
+        let mut j = theme::job_teks(deskripsi, theme::font(12.5), pal.text_secondary, lebar_teks);
+        j.wrap.max_rows = 2;
+        j.wrap.overflow_character = Some('…');
+        ui.painter().layout_job(j)
+    });
+    let g_situs = crate::app::satu_baris(
+        ui,
+        &situs,
+        theme::font(12.0),
+        pal.text_secondary,
+        lebar_teks,
+    );
+    let tinggi_teks = 8.0
+        + g_judul.size().y
+        + g_desk.as_ref().map_or(0.0, |g| g.size().y + 2.0)
+        + 2.0
+        + g_situs.size().y
+        + 8.0;
+    let tinggi = tinggi_teks.max(sisi);
+    let (rect, resp) = ui.allocate_exact_size(vec2(lebar, tinggi), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let latar = if pal.dark {
+        Color32::from_black_alpha(55)
+    } else {
+        Color32::from_black_alpha(16)
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 6.0, latar);
+    if let Some(t) = &tekstur {
+        let kotak = egui::Rect::from_min_size(rect.min, vec2(sisi, tinggi));
+        gambar_menutupi(ui, t, kotak, 6);
+    }
+    let mut y = rect.top() + 8.0;
+    let x = rect.left() + x_teks;
+    let p = ui.painter();
+    let tinggi_judul = g_judul.size().y;
+    p.galley(pos2(x, y), g_judul, pal.text);
+    y += tinggi_judul;
+    if let Some(g) = g_desk {
+        y += 2.0;
+        let t = g.size().y;
+        p.galley(pos2(x, y), g, pal.text_secondary);
+        y += t;
+    }
+    p.galley(pos2(x, y + 2.0), g_situs, pal.text_secondary);
+    if resp.clicked() && !alamat.is_empty() {
+        let url = if alamat.starts_with("http") {
+            alamat.to_owned()
+        } else {
+            format!("https://{alamat}")
+        };
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+    rect
+}
+
 fn warna_gelembung(pal: &Palette, msg: &ChatMessage) -> Color32 {
     if msg.from_me {
         pal.bubble_out
@@ -1409,7 +1503,18 @@ fn bubble_stiker(
         let (rect, resp) = ui.allocate_exact_size(vec2(SISI, SISI), Sense::click());
         kotak_stiker = rect;
         let tekstur = match slot {
-            Some(MediaSlot::Gambar { tekstur, .. }) => Some(tekstur.clone()),
+            Some(MediaSlot::Gambar {
+                tekstur, animasi, ..
+            }) => match animasi {
+                // Stiker bergerak: bingkai menurut waktu, gambar ulang saat berganti.
+                Some(a) if ui.is_rect_visible(rect) => {
+                    let (t, sisa) = a.pada(ui.input(|i| i.time));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(u64::from(sisa)));
+                    Some(t.clone())
+                }
+                _ => Some(tekstur.clone()),
+            },
             _ => mv.and_then(|v| v.thumb(ui.ctx(), &msg.chat_id, &msg.id, m.thumb.as_deref())),
         };
         match &tekstur {

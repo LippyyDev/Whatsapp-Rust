@@ -471,6 +471,26 @@ fn data_contoh() -> SharedStore {
             .set_suara(GRUP, "g5", siapa, &[pilih.to_owned()], sekarang)
             .unwrap();
     }
+    // Pesan dengan pratinjau tautan.
+    let mut tautan = pesan(
+        BUDI,
+        "b6",
+        BUDI,
+        Some("Budi"),
+        sekarang - 10 * m,
+        "Lihat ini, klien WA buatan sendiri https://github.com/LippyyDev/Whatsapp-Rust",
+        false,
+    );
+    tautan.message.media = Some(Box::new(InfoMedia {
+        jenis: JenisMedia::Tautan,
+        thumb: Some(png(&gradien(96, 96, [40, 200, 140], [10, 110, 90]))),
+        nama: Some("RustWA: klien WhatsApp Desktop dengan Rust".into()),
+        detail: Some(
+            "https://github.com/LippyyDev/Whatsapp-Rust\nKlien WhatsApp tidak resmi untuk Windows, antarmuka egui.".into(),
+        ),
+        ..Default::default()
+    }));
+    store.insert_message(&tautan).unwrap();
     store.set_bintang(BUDI, "b2", true).unwrap();
     store.set_bintang(BUDI, "b3", true).unwrap();
     // Contoh pengaturan chat: Budi disematkan, grup keluarga dibisukan,
@@ -553,6 +573,16 @@ fn main() -> eframe::Result {
                     ));
                     app.apply_event(BackendEvent::Ready { paired: false });
                     app.set_waiting_for(std::time::Duration::from_secs(30));
+                }
+                "nomor" | "kode" => {
+                    app.apply_event(BackendEvent::Ready { paired: false });
+                    app.apply_event(BackendEvent::Qr {
+                        code: "2@contoh".into(),
+                    });
+                    app.set_tautan_nomor(Some("0812 3456 7890"));
+                    if layar == "kode" {
+                        app.apply_event(BackendEvent::KodeTautan("RW5A-8K2D".into()));
+                    }
                 }
                 "kedaluwarsa" => {
                     app.apply_event(BackendEvent::Ready { paired: false });

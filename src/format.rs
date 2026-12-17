@@ -76,6 +76,21 @@ pub fn day_label(ts: i64, now: i64, offset_secs: i32) -> String {
     }
 }
 
+/// Tanggal dan jam lengkap seperti ekspor WhatsApp: `17/12/26 14.05`.
+pub fn tanggal_jam(ts: i64, offset_secs: i32) -> String {
+    match local(ts, offset_secs) {
+        Some(t) => format!(
+            "{:02}/{:02}/{:02} {:02}.{:02}",
+            t.day(),
+            t.month(),
+            t.year() % 100,
+            t.hour(),
+            t.minute()
+        ),
+        None => String::new(),
+    }
+}
+
 /// Hari kalender (untuk mendeteksi pergantian hari antar pesan).
 pub fn day_key(ts: i64, offset_secs: i32) -> i64 {
     local(ts, offset_secs).map_or(0, |t| i64::from(t.date_naive().num_days_from_ce()))
