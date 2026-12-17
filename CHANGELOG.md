@@ -2,6 +2,23 @@
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/); versi mengikuti [SemVer](https://semver.org/lang/id/).
 
+## [Belum dirilis]
+
+### Ditambahkan
+- Panel info kontak/grup di kanan percakapan: info/deskripsi, media dan dokumen, pesan berbintang, anggota grup dengan admin, bisukan, blokir/buka blokir, keluar grup, kosongkan chat, hapus chat.
+- Cari di dalam chat (Ctrl+Shift+F) dengan lompat ke pesan dan sorotan.
+- Polling: memilih jawaban, hasil suara per pilihan, nama pemilih, dan membuat polling baru.
+- Tautkan dengan nomor telepon (kode 8 karakter) selain kode QR.
+- Kartu pratinjau tautan pada pesan yang membawanya.
+- Stiker WebP bergerak diputar di dalam chat.
+- Ekspor chat ke berkas teks.
+- Subjudul grup berisi nama anggota; toast untuk kabar berhasil.
+
+### Diperbaiki
+- Kartu di halaman Pengaturan melebar melewati jendela sehingga tombol "Simpan" tersembunyi.
+- Tema terang: kolom cari, sakelar, dan sorotan ikon rel kini terlihat.
+- Hapus/kosongkan chat dari ponsel ikut diterapkan di RustWA.
+
 ## [0.1.0-beta] — belum dirilis
 
 Rilis beta pertama dengan nama **RustWA** (sebelumnya "Obrolan").

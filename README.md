@@ -20,7 +20,9 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
 
 <p align="center">
   <img src="docs/screenshots/chat.png" width="49%" alt="Percakapan">
-  <img src="docs/screenshots/grup.png" width="49%" alt="Grup">
+  <img src="docs/screenshots/grup.png" width="49%" alt="Grup dengan polling">
+  <img src="docs/screenshots/info-grup.png" width="49%" alt="Info grup">
+  <img src="docs/screenshots/cari.png" width="49%" alt="Cari di dalam chat">
   <img src="docs/screenshots/lampiran.png" width="49%" alt="Lampiran">
   <img src="docs/screenshots/status.png" width="49%" alt="Status">
   <img src="docs/screenshots/saluran.png" width="49%" alt="Saluran">
@@ -43,7 +45,7 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
 ## Fitur
 
 **Akun**
-- Tautkan lewat kode QR; sesi tersimpan dan tersambung ulang otomatis.
+- Tautkan lewat **kode QR** atau **nomor telepon** (kode 8 karakter dimasukkan di ponsel); sesi tersimpan dan tersambung ulang otomatis.
 - Keluar (logout) mencabut perangkat dan menghapus seluruh data lokal.
 
 **Chat**
@@ -51,15 +53,19 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
 - Cari chat (nama, isi, nomor), filter Semua/Belum dibaca/Grup, **chat baru dengan nomor**.
 - **Arsipkan, sematkan, bisukan, tandai dibaca/belum dibaca**, ikut tersinkron dengan ponsel.
 - Indikator **"sedang mengetik…"** dua arah.
+- **Panel info kontak/grup** (klik nama di atas chat): foto, nomor, info/deskripsi, media dan dokumen, pesan berbintang, anggota grup beserta admin, bisukan, **blokir**, **keluar grup**, **kosongkan** dan **hapus chat**.
+- **Cari di dalam chat** (Ctrl+Shift+F): klik hasil untuk melompat ke pesannya.
+- **Ekspor chat** ke berkas `.txt`.
 
 **Pesan**
-- Kirim dan terima teks dengan format WhatsApp (`*tebal*`, `_miring_`, `~coret~`, ``` `mono` ```), tautan, emoji berwarna, dan sebutan `@nama`.
+- Kirim dan terima teks dengan format WhatsApp (`*tebal*`, `_miring_`, `~coret~`, ``` `mono` ```), tautan dengan **kartu pratinjau**, emoji berwarna, dan sebutan `@nama`.
 - Centang terkirim/sampai/dibaca (biru); tanda dibaca dikirim saat chat dibuka.
 - Menu pesan lewat panah ⌄ (atau klik kanan): **reaksi** (+ pemilih emoji), **balas**, balas secara pribadi, **salin**, **teruskan**, **bintangi**, **pilih banyak pesan**, **edit** (15 menit), **hapus** untuk saya/untuk semua orang.
 - Ambil pesan lama dari ponsel; lengkapi foto dan kutipan pada pesan lama.
 
 **Lampiran**
-- Lihat foto dan stiker; video, dokumen, dan pesan suara dibuka dengan aplikasi bawaan Windows; lokasi, kartu kontak, dan polling ditampilkan.
+- Lihat foto dan stiker (**stiker bergerak ikut diputar**); video, dokumen, dan pesan suara dibuka dengan aplikasi bawaan Windows; lokasi dan kartu kontak ditampilkan.
+- **Polling**: pilih jawaban, lihat jumlah suara dan siapa yang memilih, dan **buat polling** sendiri.
 - **Kirim foto, video, audio, dan dokumen** lewat tombol **+** atau seret berkas ke jendela.
 
 **Tab lain**
@@ -68,7 +74,7 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
 **Aplikasi**
 - **Pengaturan**: profil (foto, nama, info), privasi akun, tema terang/gelap/ikuti Windows, unduh otomatis, notifikasi, penyimpanan.
 - **Notifikasi Windows** untuk pesan baru dan jumlah belum dibaca di judul jendela.
-- **Pintasan keyboard** seperti WhatsApp Desktop (Ctrl+N, Ctrl+F, Ctrl+Tab, Ctrl+E, …).
+- **Pintasan keyboard** seperti WhatsApp Desktop (Ctrl+N, Ctrl+F, Ctrl+Shift+F, Ctrl+Tab, Ctrl+E, …).
 - Installer per pengguna (tanpa hak admin) dengan pencopot.
 
 Status lengkap per fitur dibanding WhatsApp Desktop ada di [docs/AUDIT-FITUR.md](docs/AUDIT-FITUR.md).
@@ -78,10 +84,11 @@ Status lengkap per fitur dibanding WhatsApp Desktop ada di [docs/AUDIT-FITUR.md]
 Versi ini masih **beta**. Yang perlu diketahui sebelum memakainya:
 
 - **Panggilan suara/video belum bisa** dilakukan atau dijawab; panggilan masuk hanya bisa ditolak.
-- **Video, GIF, pesan suara, dan stiker bergerak tidak diputar di dalam aplikasi**; video dan suara dibuka di pemutar Windows, stiker bergerak tampil diam.
-- **Belum bisa merekam pesan suara**, mengirim stiker/GIF/polling, atau membuat status.
-- **Saluran hanya bisa dibaca** (tanpa reaksi dan balasan); memilih di polling harus lewat ponsel.
-- **Satu akun saja**; belum ada kunci aplikasi/chat, ikon di system tray, atau ekspor riwayat.
+- **Video, GIF, dan pesan suara tidak diputar di dalam aplikasi**; semuanya dibuka di pemutar Windows. Stiker animasi Lottie tampil sebagai penanda.
+- **Belum bisa merekam pesan suara**, mengirim stiker/GIF, atau membuat status (pustaka mewajibkan daftar penerima status disusun sendiri; ditunda supaya status tidak terkirim ke orang yang salah).
+- **Saluran hanya bisa dibaca** (tanpa reaksi dan balasan).
+- Polling yang tersimpan sebelum versi ini tidak bisa dipilih dari RustWA (kuncinya tidak ikut tersimpan); pilih lewat ponsel.
+- **Satu akun saja**; belum ada kunci aplikasi/chat atau ikon di system tray.
 - **Riwayat lokal tidak terenkripsi** (`riwayat.db`); lindungi akun Windows Anda.
 - Pesan yang tersimpan oleh versi lama dapat tampil sebagai penanda (`[Gambar]`) sampai dilengkapi lewat **⋮ → Perbarui pesan dari ponsel**.
 - Emoji gabungan (keluarga, warna kulit, bendera) tampil terpecah.
@@ -140,7 +147,7 @@ cargo run --release                      # jalankan (akan menyambung ke WhatsApp
 cargo run --example pratinjau -- chat    # lihat UI dengan data contoh, tanpa jaringan
 ```
 
-Layar pratinjau: `qr`, `kedaluwarsa`, `chat`, `grup`, `media`, `balas`, `status`, `saluran`, `komunitas`, `panggilan`, `pengaturan`, `privasi`, `logout`.
+Layar pratinjau: `qr`, `nomor`, `kode`, `kedaluwarsa`, `chat`, `grup`, `info`, `infogrup`, `cari`, `berbintang`, `polling`, `media`, `balas`, `status`, `saluran`, `komunitas`, `panggilan`, `pengaturan`, `privasi`, `logout`. Tambahkan `RUSTWA_TEMA=terang` untuk tema terang.
 
 Installer dibuat dengan NSIS (`installer/rustwa.nsi`); lihat workflow [`.github/workflows/windows.yml`](.github/workflows/windows.yml).
 
@@ -154,7 +161,7 @@ UI berjalan di thread utama (egui), sedangkan koneksi WhatsApp ([whatsapp-rust](
 | `store` | SQLite: chat, pesan, nama, reaksi, lampiran, panggilan (idempoten, migrasi skema) |
 | `convert` | Penerjemah tipe pustaka (protobuf WhatsApp) ke model aplikasi |
 | `backend`, `net`, `diag` | Thread tokio: bot, unduh/unggah, aksi chat, dialer jaringan, diagnosis |
-| `app`, `chatview`, `bagian`, `layar_pengaturan` | UI: daftar chat, percakapan, tab Status/Saluran/Komunitas/Panggilan, Pengaturan |
+| `app`, `chatview`, `panel_info`, `bagian`, `layar_pengaturan` | UI: daftar chat, percakapan, panel info/cari, tab Status/Saluran/Komunitas/Panggilan, Pengaturan |
 | `media`, `avatar`, `emoji`, `richtext`, `icons`, `theme` | Lampiran, foto profil, pemilih emoji, format teks, ikon, tema |
 | `pengaturan`, `notifikasi`, `paths`, `titlebar` | Pengaturan lokal, notifikasi Windows, lokasi data, bilah judul |
 
@@ -162,7 +169,7 @@ UI berjalan di thread utama (egui), sedangkan koneksi WhatsApp ([whatsapp-rust](
 
 - **Otomatis (CI, setiap push):** 200+ uji unit dan UI tanpa jendela di Windows, build rilis, pemeriksaan `.exe` bisa dimulai, serta uji pasang dan copot installer secara senyap.
 - **Manual:** penautan QR, sinkronisasi riwayat, mengirim/menerima pesan, foto profil, dan lampiran sudah dicoba pemilik repositori di Windows dengan akun sungguhan pada versi-versi sebelumnya.
-- **Belum teruji di dunia nyata:** sebagian fitur terbaru (kirim berkas, notifikasi, Pengaturan, saluran, status) baru diuji lewat uji otomatis dan pratinjau; laporkan bila ada yang tidak berjalan.
+- **Belum teruji di dunia nyata:** fitur yang lebih baru (kirim berkas, notifikasi, Pengaturan, saluran, status, panel info, blokir, keluar grup, hapus/kosongkan chat, polling, tautan dengan nomor telepon, stiker bergerak) baru diuji lewat uji otomatis dan pratinjau tanpa akun sungguhan; laporkan bila ada yang tidak berjalan.
 
 Lihat [CHANGELOG.md](CHANGELOG.md) untuk riwayat perubahan.
 

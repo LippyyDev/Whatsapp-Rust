@@ -2149,7 +2149,7 @@ impl RustWaApp {
                                 );
                             }
                             ui.add_space(22.0);
-                            ui.set_max_width(520.0);
+                            ui.set_max_width(ui.available_width().min(520.0));
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
@@ -2165,6 +2165,11 @@ impl RustWaApp {
                         });
                     });
             });
+    }
+
+    /// Menyetel tema (pratinjau dan uji); tidak disimpan ke disk.
+    pub fn set_tema(&mut self, tema: crate::pengaturan::Tema) {
+        self.lokal.tema = tema;
     }
 
     /// Menyetel mode tautan nomor telepon (pratinjau dan uji).
@@ -2205,7 +2210,7 @@ impl RustWaApp {
                     }
                     let kotak =
                         egui::Rect::from_min_size(pos2(x, rect.top()), vec2(sisi, sisi + 8.0));
-                    p.rect_filled(kotak, 8.0, pal.input_bg);
+                    p.rect_filled(kotak, 8.0, pal.isian());
                     p.text(
                         kotak.center(),
                         Align2::CENTER_CENTER,
@@ -2216,7 +2221,7 @@ impl RustWaApp {
                     x += sisi + jarak;
                 }
                 ui.add_space(18.0);
-                ui.set_max_width(440.0);
+                ui.set_max_width(ui.available_width().min(440.0));
                 for (i, langkah) in [
                     "Buka WhatsApp di ponsel Anda",
                     "Ketuk Menu ⋮ atau Pengaturan, lalu Perangkat tertaut",
@@ -2254,7 +2259,7 @@ impl RustWaApp {
                 let jid = crate::model::jid_dari_nomor(&isian);
                 ui.allocate_ui(vec2(320.0, 44.0), |ui| {
                     egui::Frame::new()
-                        .fill(pal.input_bg)
+                        .fill(pal.isian())
                         .corner_radius(10)
                         .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
@@ -2332,7 +2337,7 @@ impl RustWaApp {
         }
         ui.add_space(12.0);
         ui.scope(|ui| {
-            ui.set_max_width(520.0);
+            ui.set_max_width(ui.available_width().min(520.0));
             match &galat {
                 Some(g) => {
                     ui.label(
@@ -2874,9 +2879,9 @@ impl RustWaApp {
         let resp_chat = ui.interact(chat, egui::Id::unique(("rel", "chat")), Sense::click());
         let chat_aktif = self.tab == Tab::Chat && !self.state.lihat_arsip;
         if chat_aktif {
-            ui.painter().rect_filled(chat, 22.0, pal.row_selected);
+            ui.painter().rect_filled(chat, 22.0, pal.rel_aktif());
         } else if resp_chat.hovered() {
-            ui.painter().rect_filled(chat, 22.0, pal.row_hover);
+            ui.painter().rect_filled(chat, 22.0, pal.rel_hover());
         }
         if chat_aktif {
             icons::chat(
@@ -2924,9 +2929,9 @@ impl RustWaApp {
                 .interact(r, egui::Id::unique(("rel", nama)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if self.tab == tab {
-                ui.painter().rect_filled(r, 22.0, pal.row_selected);
+                ui.painter().rect_filled(r, 22.0, pal.rel_aktif());
             } else if resp.hovered() {
-                ui.painter().rect_filled(r, 22.0, pal.row_hover);
+                ui.painter().rect_filled(r, 22.0, pal.rel_hover());
             }
             let warna = if self.tab == tab {
                 pal.text
@@ -3225,7 +3230,7 @@ impl RustWaApp {
 
     fn search_box(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         egui::Frame::new()
-            .fill(pal.input_bg)
+            .fill(pal.isian())
             .corner_radius(20)
             .inner_margin(Margin::symmetric(14, 6))
             .show(ui, |ui| {
@@ -3799,7 +3804,7 @@ impl RustWaApp {
         let mut keluar = false;
         let mut batal = false;
         egui::Modal::new(egui::Id::unique(("dialog", "logout"))).show(ctx, |ui| {
-            ui.set_max_width(380.0);
+            ui.set_max_width(ui.available_width().min(380.0));
             ui.label(
                 RichText::new("Keluar dari akun?")
                     .font(theme::font_semibold(20.0))

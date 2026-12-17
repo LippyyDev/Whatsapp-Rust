@@ -873,7 +873,7 @@ pub fn isi_saluran(
                                 .corner_radius(8)
                                 .inner_margin(Margin::symmetric(12, 6))
                                 .show(ui, |ui| {
-                                    ui.set_max_width(420.0);
+                                    ui.set_max_width(ui.available_width().min(420.0));
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(d).size(12.5).color(pal.text_secondary),

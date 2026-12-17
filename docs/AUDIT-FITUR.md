@@ -14,14 +14,14 @@ Keterangan status:
 
 Kolom "Pustaka" merujuk ke `whatsapp-rust` 0.8: ✔ ada API-nya, ✖ tidak ada.
 
-Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, notifikasi, dan indikator mengetik.
+Terakhir diperbarui bersama commit yang menambahkan panel info, cari di dalam chat, polling, tautan dengan nomor telepon, pratinjau tautan, stiker bergerak, dan ekspor chat.
 
 ## 1. Akun dan koneksi
 
 | Fitur | Status | Pustaka | Catatan |
 |---|---|---|---|
 | Tautkan dengan kode QR | ✅ | ✔ | QR di jendela, diperbarui otomatis. |
-| Tautkan dengan nomor telepon (kode 8 karakter) | ❌ | ✔ `PairingCode` | Tahap berikutnya. |
+| Tautkan dengan nomor telepon (kode 8 karakter) | ✅ | ✔ `pair_with_code` | Layar penautan → "Tautkan dengan nomor telepon". |
 | Sesi tersimpan, sambung ulang otomatis | ✅ | ✔ | `sesi.db` di `%APPDATA%\RustWA`. |
 | Keluar (logout) dan hapus data lokal | ✅ | ✔ | Sesi, riwayat, foto, dan lampiran dihapus. |
 | Banyak akun dalam satu jendela | ❌ | ✔ (satu klien per akun) | Butuh pemilih akun. |
@@ -44,10 +44,9 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 | Sematkan chat | ✅ | ✔ `pin_chat` | Chat disematkan di atas dengan ikon paku. |
 | Bisukan (8 jam, 1 minggu, selalu) | ✅ | ✔ `mute_chat_until` | Ikon bisu, lencana abu-abu. |
 | Tandai belum dibaca / sudah dibaca | ✅ | ✔ `mark_chat_as_read` | |
-| Hapus chat, kosongkan chat | ❌ | ✔ `delete_chat`, `clear_chat` | |
+| Hapus chat, kosongkan chat | ✅ | ✔ `delete_chat`, `clear_chat_with_options` | Menu ⋮ atau panel info; ikut ke ponsel, dan sebaliknya. Pesan berbintang disimpan saat mengosongkan. |
 | Kunci chat | ❌ | ✔ `lock_chat` | |
 | Indikator "sedang mengetik…" | ✅ | ✔ `ChatPresence`, `chatstate()` | Tampil di header dan daftar chat; status mengetik kita juga dikirim. |
-| Hapus chat, kosongkan chat (menu) | ❌ | ✔ | |
 
 ## 3. Percakapan dan pesan
 
@@ -56,7 +55,7 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 | Kirim dan terima teks | ✅ | ✔ | |
 | Format teks (*tebal*, _miring_, ~coret~, ```mono```) | ✅ | — | |
 | Tautan bisa diklik | ✅ | — | |
-| Pratinjau tautan (judul + gambar) | ❌ | ✔ `ExtendedTextMessage` | |
+| Pratinjau tautan (judul + gambar) | 🟡 | ✔ `ExtendedTextMessage` | Kartu pratinjau tampil untuk pesan masuk yang membawanya; pesan yang dikirim dari RustWA belum membuat pratinjau. |
 | Emoji berwarna | ✅ | — | Font Segoe UI Emoji. Urutan ZWJ (keluarga, warna kulit) dan bendera belum digabung menjadi satu gambar. |
 | Pemilih emoji | ✅ | — | Di kotak ketik dan tombol "+" pada reaksi. |
 | Centang: terkirim, sampai, dibaca (biru) | ✅ | ✔ | |
@@ -70,7 +69,7 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 | Pesan dihapus untuk semua (tampil) | ✅ | ✔ | |
 | Menghapus pesan (untuk saya / semua) | ✅ | ✔ `revoke_message`, `delete_message_for_me` | Untuk semua: pesan sendiri, ± 2 hari. |
 | Reaksi emoji (tampil dan kirim) | ✅ | ✔ `send_reaction` | Pil reaksi di bawah gelembung (arahkan kursor untuk melihat siapa); 6 reaksi cepat di menu klik kanan. Reaksi dari riwayat lama belum ikut. |
-| Bintangi pesan | ✅ | ✔ `star_message` | Bintang tampil di gelembung; ikut ke ponsel. Daftar "Pesan berbintang" belum ada. |
+| Bintangi pesan | ✅ | ✔ `star_message` | Bintang tampil di gelembung; ikut ke ponsel. Daftar "Pesan berbintang" per chat di menu ⋮ dan panel info. |
 | Sematkan pesan | ❌ | ✔ `pin_message` | |
 | Salin teks pesan | ✅ | — | Klik kanan → Salin, atau seleksi teks. |
 | Mention `@nama` | ✅ | ✔ `mentioned_jid` | `@angka` tampil sebagai `@Nama` berwarna; menyebut orang saat mengetik belum ada. |
@@ -80,20 +79,20 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 | Menu pesan lewat panah ⌄ saat kursor di atas pesan | ✅ | — | Juga tombol emoji di samping gelembung dan klik kanan. |
 | Pilih banyak pesan | ✅ | — | Salin, teruskan, bintangi, hapus. |
 | Balas secara pribadi / kirim pesan ke anggota grup | ✅ | — | |
-| Cari di dalam chat | ❌ | — | |
+| Cari di dalam chat | ✅ | — | Ikon kaca pembesar / Ctrl+Shift+F; klik hasil untuk melompat dan menyorot pesannya. |
 
 ## 4. Lampiran
 
 | Fitur | Status | Pustaka | Catatan |
 |---|---|---|---|
 | Foto (lihat) | ✅ | ✔ `download` | Diunduh otomatis saat terlihat; klik membuka ukuran penuh. |
-| Stiker (lihat) | 🟡 | ✔ | Tampil tanpa gelembung. Stiker bergerak tampil diam; stiker Lottie tampil sebagai penanda. |
+| Stiker (lihat) | ✅ | ✔ | Tampil tanpa gelembung; stiker WebP bergerak diputar (maks. 90 bingkai). Stiker Lottie tampil sebagai penanda. |
 | Video, GIF (lihat) | 🟡 | ✔ | Gambar kecil + durasi; klik mengunduh dan membuka di pemutar Windows (belum diputar di dalam aplikasi). |
 | Pesan suara, audio | 🟡 | ✔ | Klik mengunduh dan membuka di pemutar Windows; belum ada gelombang suara dan pemutar di dalam aplikasi. |
 | Dokumen | ✅ | ✔ | Nama, jenis, halaman, ukuran; klik membuka dengan aplikasi bawaan. |
 | Lokasi | ✅ | — | Nama + alamat; klik membuka Google Maps. |
 | Kartu kontak | ✅ | — | |
-| Polling | 🟡 | ✔ `polls()` | Pertanyaan dan pilihan tampil; memilih dan hasil suara belum. |
+| Polling | ✅ | ✔ `polls()` | Memilih (satu/banyak), jumlah suara, nama pemilih, membuat polling (tombol +). Polling yang tersimpan oleh versi lama tidak bisa dipilih karena kuncinya tidak tersimpan. |
 | Mengirim foto, video, audio, dokumen | ✅ | ✔ `upload` + `media::*_message` | Tombol + (dialog berkas) atau seret ke jendela; keterangan dan balasan ikut. Video dikirim tanpa gambar kecil. |
 | Mengirim stiker, merekam pesan suara | ❌ | ✔ | |
 | Pesan lama sebelum versi ini | ⛔ | — | Tersimpan sebagai penanda teks tanpa data unduhan; tautkan ulang untuk mengambil riwayat baru. |
@@ -104,8 +103,9 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 |---|---|---|---|
 | Daftar grup yang diikuti | ✅ | ✔ | |
 | Nama dan avatar pengirim di grup | ✅ | ✔ | |
-| Info grup (anggota, admin, deskripsi) | ❌ | ✔ `fetch_metadata` | |
-| Buat grup, tambah/keluarkan anggota, keluar grup | ❌ | ✔ | |
+| Info grup (anggota, admin, deskripsi) | ✅ | ✔ `fetch_metadata` | Panel info: deskripsi, pembuat, anggota dengan admin; subjudul header berisi nama anggota. |
+| Keluar grup | ✅ | ✔ `leave` | Panel info grup. |
+| Buat grup, tambah/keluarkan anggota | ❌ | ✔ | |
 | Tautan undangan | ❌ | ✔ | |
 | Komunitas | ✅ | ✔ `community()` | Tab Komunitas: komunitas dan grupnya dari daftar grup; klik untuk membuka chat. |
 
@@ -114,7 +114,7 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 | Fitur | Status | Pustaka | Catatan |
 |---|---|---|---|
 | Melihat status kontak | ✅ | ✔ (pesan `status@broadcast`) | Tab Status: daftar 24 jam terakhir dan penampil (teks berwarna, foto). Status dari sebelum versi ini tidak ada. |
-| Membuat status | ❌ | ✔ `status()` | |
+| Membuat status | ❌ | ✔ `status()` | Pustaka mewajibkan daftar penerima disusun sendiri dari privasi status dan buku kontak; ditunda supaya status tidak terkirim ke orang yang salah. |
 | Saluran (channels) | 🟡 | ✔ `newsletter()` | Tab Saluran: daftar yang diikuti dan 40 kiriman terbaru (hanya baca, gambar kecil). |
 | Notifikasi panggilan masuk + tolak | ✅ | ✔ `IncomingCall`, `voip().reject_call` | Kotak di atas jendela dengan tombol Tolak; tab Panggilan mencatat masuk/tak terjawab/ditolak. |
 | Panggilan suara/video | ⛔ | 🟡 fitur `voip` eksperimental | Belum layak untuk aplikasi ini. |
@@ -129,8 +129,9 @@ Terakhir diperbarui bersama commit yang menambahkan kirim berkas, Pengaturan, no
 | Ikon di system tray | ❌ | |
 | Pengaturan (privasi, notifikasi, unduh otomatis, tema, penyimpanan) | ✅ | Halaman Pengaturan di rel kiri. |
 | Profil sendiri (nama, info, foto) | ✅ | Pengaturan → Profil. |
-| Blokir kontak | ❌ | ✔ `blocking()` |
-| Pintasan keyboard | 🟡 | Enter kirim, Shift+Enter baris baru. |
+| Blokir kontak | ✅ | Panel info kontak, dengan konfirmasi. |
+| Pintasan keyboard | ✅ | Ctrl+N, Ctrl+F, Ctrl+Shift+F, Ctrl+Tab, Ctrl+E, Ctrl+Shift+M/U, Esc; daftar di Pengaturan → Bantuan. |
+| Ekspor chat | ✅ | Menu ⋮ → Ekspor chat (berkas .txt, tanpa lampiran). |
 | Penginstal Windows | ✅ | NSIS, per pengguna. |
 
 ## Rujukan klien lain
@@ -153,19 +154,19 @@ Proyek lain yang dipakai sebagai pembanding fitur (bukan sumber kode):
 ## Dibandingkan ZapFast
 
 Fitur ZapFast yang sudah ada di RustWA: balasan, edit, reaksi, teruskan,
-kirim foto/berkas, memuat riwayat lama dari ponsel, notifikasi, tema
-terang/gelap/sistem, bahasa Indonesia. Yang belum: memutar video, GIF,
-stiker bergerak, dan pesan suara di dalam aplikasi; merekam dan mengirim
-pesan suara; mengirim stiker, GIF, dan polling; beberapa akun dalam satu
-jendela; kunci aplikasi/kunci chat; ikon di system tray; ekspor riwayat;
-tautan dengan kode nomor telepon; pintasan keyboard lengkap; pilih teks
-lintas pesan; tema warna kustom.
+kirim foto/berkas, polling (memilih dan membuat), stiker bergerak, memuat
+riwayat lama dari ponsel, ekspor riwayat, tautan dengan kode nomor telepon,
+pintasan keyboard, notifikasi, tema terang/gelap/sistem, bahasa Indonesia.
+Yang belum: memutar video, GIF, dan pesan suara di dalam aplikasi; merekam
+dan mengirim pesan suara; mengirim stiker dan GIF; beberapa akun dalam satu
+jendela; kunci aplikasi/kunci chat; ikon di system tray; pilih teks lintas
+pesan; tema warna kustom.
 
 ## Urutan pengerjaan berikutnya
 
-1. ~~Reaksi, balas, edit, hapus lewat menu klik-kanan pesan~~ (selesai).
-2. Indikator "sedang mengetik…" dan notifikasi Windows untuk pesan baru.
-3. Kirim foto dan dokumen (tombol klip), lalu pesan suara.
-4. Muat pesan lebih lama saat menggulir ke atas.
-5. Status (lihat), info grup, profil sendiri, halaman Pengaturan.
-6. Panggilan: notifikasi panggilan masuk dan tombol tolak.
+1. Pesan suara: memutar di dalam aplikasi, lalu merekam dan mengirim
+   (butuh penyandi Opus; perlu diuji pada build Windows).
+2. Mengirim stiker dari stiker yang pernah diterima.
+3. Ikon di system tray dan klik notifikasi membuka chatnya.
+4. Membuat status dengan daftar penerima yang mengikuti privasi status.
+5. Kunci aplikasi (PIN) dan beberapa akun.

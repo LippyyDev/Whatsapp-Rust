@@ -560,6 +560,10 @@ fn main() -> eframe::Result {
             RustWaApp::setup(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
             let mut app = RustWaApp::new(data_contoh(), None, None);
+            // RUSTWA_TEMA=terang untuk melihat tema terang.
+            if std::env::var("RUSTWA_TEMA").as_deref() == Ok("terang") {
+                app.set_tema(rustwa::pengaturan::Tema::Terang);
+            }
             match layar.as_str() {
                 "qr" => {
                     app.apply_event(BackendEvent::Ready { paired: false });

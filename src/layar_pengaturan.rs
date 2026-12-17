@@ -243,7 +243,7 @@ pub fn panel(
     let mut aksi = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(Margin::symmetric(40, 0)).show(ui, |ui| {
-            ui.set_max_width(640.0);
+            ui.set_max_width(ui.available_width().min(640.0));
             match bagian {
                 BagianPengaturan::Profil => {
                     judul_panel(ui, pal, "Profil");

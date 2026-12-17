@@ -83,6 +83,37 @@ impl Palette {
     pub fn of(dark: bool) -> Self {
         if dark { Self::DARK } else { Self::LIGHT }
     }
+
+    /// Latar kolom isian yang terletak di atas panel daftar (kolom cari,
+    /// kotak kode). Di tema terang panelnya putih, jadi kolomnya abu-abu muda
+    /// seperti WhatsApp; di tema gelap sama dengan `input_bg`.
+    pub fn isian(&self) -> Color32 {
+        if self.dark { self.input_bg } else { self.rail }
+    }
+
+    /// Latar ikon rel yang sedang aktif. Di tema terang rel sendiri sudah
+    /// abu-abu muda, jadi latarnya sedikit lebih gelap supaya terlihat.
+    pub fn rel_aktif(&self) -> Color32 {
+        if self.dark {
+            self.row_selected
+        } else {
+            Color32::from_rgb(217, 219, 223)
+        }
+    }
+
+    /// Latar ikon rel saat kursor di atasnya.
+    pub fn rel_hover(&self) -> Color32 {
+        if self.dark {
+            self.row_hover
+        } else {
+            Color32::from_rgb(229, 231, 234)
+        }
+    }
+
+    /// Pita pemisah antar-bagian di panel info.
+    pub fn pita(&self) -> Color32 {
+        if self.dark { self.chat_bg } else { self.rail }
+    }
 }
 
 /// Keluarga font untuk judul (semibold). Selalu terdaftar; bila font

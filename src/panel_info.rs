@@ -221,7 +221,7 @@ fn kepala(ui: &mut egui::Ui, pal: &Palette, judul: &str, kembali: bool) -> Optio
 /// Pemisah antar-bagian: pita tipis berwarna latar percakapan.
 fn pemisah(ui: &mut egui::Ui, pal: &Palette) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, pal.chat_bg);
+    ui.painter().rect_filled(rect, 0.0, pal.pita());
 }
 
 fn kosong(ui: &mut egui::Ui, pal: &Palette, kode: char, judul: &str, ket: &str) {
@@ -292,7 +292,15 @@ fn baris_aksi(
 /// Sakelar bulat seperti WhatsApp.
 fn sakelar(p: &egui::Painter, pal: &Palette, c: egui::Pos2, nyala: bool) {
     let r = egui::Rect::from_center_size(c, vec2(36.0, 20.0));
-    p.rect_filled(r, 10.0, if nyala { pal.accent } else { pal.input_bg });
+    p.rect_filled(
+        r,
+        10.0,
+        if nyala {
+            pal.accent
+        } else {
+            pal.text_secondary.gamma_multiply(0.35)
+        },
+    );
     let x = if nyala {
         r.right() - 10.0
     } else {
@@ -301,8 +309,8 @@ fn sakelar(p: &egui::Painter, pal: &Palette, c: egui::Pos2, nyala: bool) {
     p.circle_filled(
         pos2(x, c.y),
         7.0,
-        if nyala {
-            pal.on_accent
+        if nyala || !pal.dark {
+            Color32::WHITE
         } else {
             pal.text_secondary
         },
@@ -645,7 +653,7 @@ fn kotak_media(
     let (rect, resp) = ui.allocate_exact_size(vec2(sisi, sisi), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
-    p.rect_filled(rect, 8.0, pal.input_bg);
+    p.rect_filled(rect, 8.0, pal.isian());
     let Some(media) = m.media.as_deref() else {
         return resp;
     };
@@ -933,7 +941,7 @@ fn isi_cari(
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
             egui::Frame::new()
-                .fill(pal.input_bg)
+                .fill(pal.isian())
                 .corner_radius(20)
                 .inner_margin(Margin::symmetric(14, 8))
                 .show(ui, |ui| {
