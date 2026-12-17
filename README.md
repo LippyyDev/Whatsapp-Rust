@@ -10,13 +10,21 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
 [![Windows](https://github.com/LippyyDev/Whatsapp-Rust/actions/workflows/windows.yml/badge.svg)](https://github.com/LippyyDev/Whatsapp-Rust/actions/workflows/windows.yml)
 ![Status](https://img.shields.io/badge/status-beta-orange)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6)
-![Rust](https://img.shields.io/badge/Rust-1.95%2B%20%C2%B7%20edition%202024-B7410E)
+![Rust](https://img.shields.io/badge/Rust-1.99%2B%20%C2%B7%20edition%202024-B7410E)
 ![UI](https://img.shields.io/badge/UI-egui%20%2B%20wgpu-25D366)
 
 </div>
 
 > [!WARNING]
 > RustWA adalah **proyek belajar** dan **tidak berafiliasi** dengan WhatsApp atau Meta. Memakai klien tidak resmi bisa melanggar ketentuan WhatsApp dan **berisiko akun dibatasi atau diblokir**. Gunakan nomor cadangan dan tanggung risikonya sendiri.
+
+<p align="center">
+  <img src="docs/screenshots/kaca-gelap.png" width="98%" alt="Mode Liquid Glass">
+</p>
+<p align="center">
+  <img src="docs/screenshots/kaca-terang.png" width="49%" alt="Liquid Glass, tema terang">
+  <img src="docs/screenshots/kaca-info.png" width="49%" alt="Liquid Glass dengan panel info">
+</p>
 
 <p align="center">
   <img src="docs/screenshots/chat.png" width="49%" alt="Percakapan">
@@ -29,6 +37,7 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
   <img src="docs/screenshots/status.png" width="49%" alt="Status">
   <img src="docs/screenshots/saluran.png" width="49%" alt="Saluran">
   <img src="docs/screenshots/pengaturan.png" width="49%" alt="Pengaturan">
+  <img src="docs/screenshots/pengaturan-tampilan.png" width="49%" alt="Pengaturan Tampilan dan Liquid Glass">
 </p>
 
 ## Daftar isi
@@ -77,8 +86,13 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
 **Tab lain**
 - **Status** (24 jam terakhir, Terbaru/Sudah dilihat, maju otomatis), **Saluran** (kiriman terbaru, foto dan jumlah pengikut), **Komunitas** (beserta grupnya), **Panggilan** (catatan panggilan; panggilan masuk bisa ditolak).
 
+**Tampilan**
+- **Liquid Glass** (beta): panel, header, kotak ketik, dan gelembung chat menjadi kaca cair yang membiaskan wallpaper, seperti iOS 26, memakai [liquid-rust](https://github.com/al1h3n/liquid-rust). Kaca yang berdekatan menyatu seperti cairan dan menyala saat ditekan.
+- Tingkat kaca bisa diatur di **Pengaturan → Tampilan**: transparansi, **tingkat cair** (jarak penyatuan), pembiasan, keburaman, dispersi warna, kilau tepi, gelembung kaca, animasi pegas, kontras tinggi.
+- **Tema** terang/gelap/ikuti Windows, **7 warna aksen**, **ukuran tampilan** 80–150%, **wallpaper** (pola WhatsApp, polos, 6 gradien, atau gambar sendiri).
+
 **Aplikasi**
-- **Pengaturan**: profil (foto, nama, info), privasi akun, tema terang/gelap/ikuti Windows, unduh otomatis, notifikasi, penyimpanan.
+- **Pengaturan**: profil (foto, nama, info), privasi akun, tampilan, unduh otomatis, notifikasi, penyimpanan.
 - **Notifikasi Windows** untuk pesan baru dan jumlah belum dibaca di judul jendela.
 - **Pintasan keyboard** seperti WhatsApp Desktop (Ctrl+N, Ctrl+F, Ctrl+Shift+F, Ctrl+Tab, Ctrl+E, …).
 - Installer per pengguna (tanpa hak admin) dengan pencopot.
@@ -96,6 +110,7 @@ Versi ini masih **beta**. Yang perlu diketahui sebelum memakainya:
 - **Saluran hanya bisa dibaca** (tanpa reaksi dan balasan).
 - Polling yang tersimpan sebelum versi ini tidak bisa dipilih dari RustWA (kuncinya tidak ikut tersimpan); pilih lewat ponsel.
 - **Satu akun saja**; belum ada kunci aplikasi/chat atau ikon di system tray.
+- **Liquid Glass** butuh kartu grafis dengan DirectX 12 atau Vulkan; bila GPU menolaknya, mode kaca mati sendiri dan alasannya tampil di Pengaturan. Di laptop lama efeknya bisa terasa berat; matikan bila begitu. Dialog dan penampil layar penuh tetap biasa (bukan kaca).
 - **Riwayat lokal tidak terenkripsi** (`riwayat.db`); lindungi akun Windows Anda.
 - Pesan yang tersimpan oleh versi lama dapat tampil sebagai penanda (`[Gambar]`) sampai dilengkapi lewat **⋮ → Perbarui pesan dari ponsel**.
 - Emoji gabungan (keluarga, warna kulit, bendera) tampil terpecah.
@@ -146,7 +161,7 @@ Saat melapor masalah, sertakan potongan `rustwa.log` yang relevan (lihat [CONTRI
 
 ## Membangun dari kode sumber
 
-Butuh Rust 1.95 atau lebih baru.
+Butuh Rust 1.99 atau lebih baru (syarat pustaka liquid-rust).
 
 ```bash
 cargo test                               # semua uji (200+)
@@ -154,7 +169,7 @@ cargo run --release                      # jalankan (akan menyambung ke WhatsApp
 cargo run --example pratinjau -- chat    # lihat UI dengan data contoh, tanpa jaringan
 ```
 
-Layar pratinjau: `qr`, `nomor`, `kode`, `kedaluwarsa`, `chat`, `grup`, `info`, `infogrup`, `cari`, `berbintang`, `polling`, `foto`, `video`, `pdf`, `media`, `balas`, `status`, `saluran`, `komunitas`, `panggilan`, `pengaturan`, `privasi`, `logout`. Tambahkan `RUSTWA_TEMA=terang` untuk tema terang.
+Layar pratinjau: `qr`, `nomor`, `kode`, `kedaluwarsa`, `chat`, `grup`, `info`, `infogrup`, `cari`, `berbintang`, `polling`, `foto`, `video`, `pdf`, `media`, `balas`, `status`, `saluran`, `komunitas`, `panggilan`, `pengaturan`, `privasi`, `logout`. Tambahkan `RUSTWA_TEMA=terang` untuk tema terang, `RUSTWA_KACA=1` untuk mode Liquid Glass, `RUSTWA_LATAR=0..5` untuk memilih gradien, dan `RUSTWA_AKSEN=biru` (atau `ungu`, `merah`, `oranye`, `merahmuda`, `toska`) untuk warna aksen. Layar `tampilan` membuka Pengaturan → Tampilan.
 
 Installer dibuat dengan NSIS (`installer/rustwa.nsi`); lihat workflow [`.github/workflows/windows.yml`](.github/workflows/windows.yml).
 
@@ -171,6 +186,7 @@ UI berjalan di thread utama (egui), sedangkan koneksi WhatsApp ([whatsapp-rust](
 | `app`, `chatview`, `panel_info`, `bagian`, `layar_pengaturan` | UI: daftar chat, percakapan, panel info/cari, tab Status/Saluran/Komunitas/Panggilan, Pengaturan |
 | `media`, `avatar`, `emoji`, `richtext`, `icons`, `theme` | Lampiran, foto profil, pemilih emoji, format teks, ikon, tema |
 | `pemutar`, `penampil` | Dekode suara/video/PDF dan keluaran suara; penampil foto/video/dokumen layar penuh |
+| `kaca` | Mode Liquid Glass: wallpaper, sinkron bentuk kaca dari tata letak egui, render liquid-rust lewat callback wgpu |
 | `pengaturan`, `notifikasi`, `paths`, `titlebar` | Pengaturan lokal, notifikasi Windows, lokasi data, bilah judul |
 
 ## Status pengujian
@@ -195,6 +211,7 @@ Lisensi kode **belum ditentukan** oleh pemilik repositori; sampai ada lisensi, k
 - [Symphonia](https://github.com/pdeljanov/Symphonia) dan [symphonia-opus](https://crates.io/crates/symphonia-opus) (MPL-2.0) — dekode suara; [cpal](https://github.com/RustAudio/cpal) — keluaran suara.
 - [OpenH264](https://github.com/cisco/openh264) (Cisco, BSD-2) lewat [openh264-rs](https://github.com/ralfbiedert/openh264-rs), dan [mp4](https://crates.io/crates/mp4) — dekode video. OpenH264 dikompilasi dari sumber; lisensi paten H.264 dari Cisco hanya berlaku untuk biner resmi Cisco.
 - [hayro](https://github.com/LaurenzV/hayro) (MIT/Apache-2.0) — render PDF.
+- [liquid-rust](https://github.com/al1h3n/liquid-rust) (al1h3n, MIT/Apache-2.0) — efek Liquid Glass.
 - [ZapFast](https://github.com/crmne/zapfast) — rujukan fitur klien egui lain.
 
 WhatsApp adalah merek dagang WhatsApp LLC/Meta. RustWA tidak berafiliasi, didukung, atau disponsori oleh mereka; ikon dan nama aplikasi ini adalah desain sendiri.

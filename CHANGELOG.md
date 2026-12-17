@@ -5,6 +5,8 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/); ve
 ## [Belum dirilis]
 
 ### Ditambahkan
+- Pengaturan → Tampilan: tema, 7 warna aksen, ukuran tampilan 80–150%, wallpaper (pola, polos, 6 gradien, gambar sendiri).
+- Mode Liquid Glass (beta) memakai liquid-rust: panel melayang, header, kotak ketik, dan gelembung dari kaca cair yang membiaskan wallpaper; tingkat transparansi, penyatuan cairan, pembiasan, keburaman, dispersi, dan kilau bisa diatur.
 - Penampil foto layar penuh: zoom, geser, berikut/sebelumnya, deretan gambar kecil, simpan sebagai, buka di aplikasi lain, teruskan, lihat di chat.
 - Pemutar video MP4/H.264 di dalam aplikasi, dengan suara; video Status juga diputar.
 - Pesan suara dan audio diputar di gelembung: gelombang suara, lompat dengan klik, kecepatan 1×/1,5×/2×.
@@ -17,6 +19,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/); ve
 - Stiker WebP bergerak diputar di dalam chat.
 - Ekspor chat ke berkas teks.
 - Subjudul grup berisi nama anggota; toast untuk kabar berhasil.
+
+### Diubah
+- Butuh Rust 1.99 atau lebih baru (syarat liquid-rust).
 
 ### Diperbaiki
 - Kartu di halaman Pengaturan melebar melewati jendela sehingga tombol "Simpan" tersembunyi.

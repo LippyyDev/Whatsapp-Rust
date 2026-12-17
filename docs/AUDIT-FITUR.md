@@ -124,6 +124,8 @@ Terakhir diperbarui bersama commit yang menambahkan panel info, cari di dalam ch
 | Fitur | Status | Catatan |
 |---|---|---|
 | Tema gelap/terang ikut Windows, bilah judul ikut tema | ✅ | |
+| Warna aksen, ukuran tampilan, wallpaper chat | ✅ | Pengaturan → Tampilan: 7 aksen, 80–150%, pola/polos/gradien/gambar sendiri. |
+| Liquid Glass (di luar WhatsApp Desktop) | ✅ | Kaca cair liquid-rust di panel, header, kotak ketik, gelembung; tingkat transparansi, penyatuan, pembiasan, keburaman, dispersi, kilau bisa diatur. |
 | Notifikasi Windows untuk pesan baru | ✅ | Saat jendela tidak aktif; chat bisu tidak; isi bisa disembunyikan. Klik notifikasi belum membuka chat. |
 | Jumlah belum dibaca di judul jendela/taskbar | ✅ | |
 | Ikon di system tray | ❌ | |
@@ -160,7 +162,7 @@ pintasan keyboard, notifikasi, tema terang/gelap/sistem, bahasa Indonesia.
 Juga sudah: memutar video dan pesan suara di dalam aplikasi. Yang belum:
 merekam dan mengirim pesan suara; mengirim stiker dan GIF; beberapa akun dalam satu
 jendela; kunci aplikasi/kunci chat; ikon di system tray; pilih teks lintas
-pesan; tema warna kustom.
+pesan.
 
 ## Urutan pengerjaan berikutnya
 
