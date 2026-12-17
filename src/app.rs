@@ -134,6 +134,44 @@ pub struct RustWaApp {
     konfirmasi: Option<Konfirmasi>,
     /// Chat yang infonya sudah diminta ke server pada sesi ini.
     info_diminta: HashSet<String>,
+    /// Dialog "Buat polling" yang sedang terbuka.
+    dialog_polling: Option<DialogPolling>,
+}
+
+/// Isi dialog buat polling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogPolling {
+    pub chat_id: String,
+    pub pertanyaan: String,
+    pub pilihan: Vec<String>,
+    pub banyak: bool,
+}
+
+impl DialogPolling {
+    fn baru(chat_id: String) -> Self {
+        Self {
+            chat_id,
+            pertanyaan: String::new(),
+            pilihan: vec![String::new(), String::new()],
+            banyak: true,
+        }
+    }
+
+    /// Pilihan yang terisi, tanpa spasi tepi dan tanpa yang kembar.
+    pub fn pilihan_sah(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for p in &self.pilihan {
+            let p = p.trim();
+            if !p.is_empty() && !out.iter().any(|x| x == p) {
+                out.push(p.to_owned());
+            }
+        }
+        out
+    }
+
+    pub fn bisa_dikirim(&self) -> bool {
+        !self.pertanyaan.trim().is_empty() && (2..=12).contains(&self.pilihan_sah().len())
+    }
 }
 
 /// Aksi chat yang perlu dikonfirmasi dulu.
@@ -234,6 +272,7 @@ impl RustWaApp {
             sorot: None,
             konfirmasi: None,
             info_diminta: HashSet::new(),
+            dialog_polling: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -1036,6 +1075,141 @@ impl RustWaApp {
         }
     }
 
+    /// Membuka dialog buat polling untuk chat yang terbuka (pratinjau dan uji).
+    pub fn buka_dialog_polling(&mut self, isi: Option<DialogPolling>) {
+        if let Some(open) = &self.state.open {
+            self.dialog_polling = Some(isi.unwrap_or_else(|| DialogPolling::baru(open.id.clone())));
+        }
+    }
+
+    /// Dialog "Buat polling": pertanyaan, 2–12 pilihan, boleh banyak jawaban.
+    fn dialog_polling_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(mut d) = self.dialog_polling.take() else {
+            return;
+        };
+        let mut selesai: Option<bool> = None;
+        egui::Modal::new(egui::Id::unique(("dialog", "polling"))).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(ikon::POLLING.to_string())
+                        .font(egui::FontId::new(20.0, theme::ikon_family()))
+                        .color(pal.accent),
+                );
+                ui.label(
+                    RichText::new("Buat polling")
+                        .font(theme::font_semibold(17.0))
+                        .color(pal.text),
+                );
+            });
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("Pertanyaan")
+                    .size(13.0)
+                    .color(pal.text_secondary),
+            );
+            ui.add_space(4.0);
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut d.pertanyaan)
+                    .hint_text("Ajukan pertanyaan")
+                    .char_limit(255)
+                    .desired_width(f32::INFINITY),
+            );
+            if d.pertanyaan.is_empty() && !ui.ctx().memory(|m| m.focused().is_some()) {
+                resp.request_focus();
+            }
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("Pilihan")
+                    .size(13.0)
+                    .color(pal.text_secondary),
+            );
+            ui.add_space(4.0);
+            let mut hapus = None;
+            let n = d.pilihan.len();
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for (i, p) in d.pilihan.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(p)
+                                    .hint_text("+ Tambah pilihan")
+                                    .char_limit(100)
+                                    .desired_width(ui.available_width() - 34.0),
+                            );
+                            let kosong_terakhir = i + 1 == n && p.trim().is_empty();
+                            if n > 2
+                                && !kosong_terakhir
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(ikon::TUTUP.to_string()).font(
+                                                egui::FontId::new(14.0, theme::ikon_family()),
+                                            ),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("Hapus pilihan")
+                                    .clicked()
+                            {
+                                hapus = Some(i);
+                            }
+                        });
+                    }
+                });
+            if let Some(i) = hapus {
+                d.pilihan.remove(i);
+            }
+            // Seperti WhatsApp: kotak kosong baru muncul saat yang terakhir diisi.
+            if d.pilihan.len() < 12 && d.pilihan.last().is_some_and(|p| !p.trim().is_empty()) {
+                d.pilihan.push(String::new());
+            }
+            ui.add_space(10.0);
+            ui.checkbox(&mut d.banyak, "Izinkan beberapa jawaban");
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if ui.button("Batal").clicked() {
+                    selesai = Some(false);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let bisa = d.bisa_dikirim() && self.state.can_send();
+                    let tombol = ui.add_enabled_ui(bisa, |ui| primary_button(ui, pal, "Kirim"));
+                    if tombol.inner.clicked() {
+                        selesai = Some(true);
+                    }
+                    if !bisa {
+                        ui.label(
+                            RichText::new(if self.state.can_send() {
+                                "Isi pertanyaan dan minimal 2 pilihan"
+                            } else {
+                                "Belum tersambung"
+                            })
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                        );
+                    }
+                });
+            });
+        });
+        if ui_escape(ctx) {
+            selesai = Some(false);
+        }
+        match selesai {
+            None => self.dialog_polling = Some(d),
+            Some(false) => {}
+            Some(true) => {
+                let pilihan = d.pilihan_sah();
+                self.command(Command::BuatPolling {
+                    chat_id: d.chat_id,
+                    pertanyaan: d.pertanyaan.trim().to_owned(),
+                    pilihan,
+                    banyak: d.banyak,
+                });
+            }
+        }
+    }
+
     /// Dialog sebelum mengirim berkas: daftar berkas dan keterangan.
     fn dialog_kirim_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(mut dialog) = self.dialog_kirim.take() else {
@@ -1167,6 +1341,20 @@ impl RustWaApp {
     /// Menjalankan pilihan dari menu sebuah pesan.
     pub fn jalankan_aksi_pesan(&mut self, ctx: &egui::Context, aksi: AksiPesan) {
         match aksi {
+            AksiPesan::PilihPolling(m, pilihan) => {
+                // Tampilkan pilihan sendiri langsung; server menyusul.
+                if let Some(open) = &mut self.state.open
+                    && let Some(x) = open.messages.iter_mut().find(|x| x.id == m.id)
+                {
+                    x.suara.retain(|(v, _)| v != crate::model::SENDER_SAYA);
+                    x.suara
+                        .push((crate::model::SENDER_SAYA.to_owned(), pilihan.clone()));
+                }
+                self.command(Command::PilihPolling {
+                    target: TargetPesan::dari(&m),
+                    pilihan,
+                });
+            }
             AksiPesan::Balas(m) => {
                 self.edit = None;
                 self.balas = Some(m);
@@ -1620,6 +1808,7 @@ impl RustWaApp {
         self.logout_dialog(ui.ctx(), &pal);
         self.dialog_hapus_ui(ui.ctx(), &pal);
         self.dialog_konfirmasi_ui(ui.ctx(), &pal);
+        self.dialog_polling_ui(ui.ctx(), &pal);
         self.dialog_teruskan_ui(ui.ctx(), &pal);
         // Berkas dari dialog pilih berkas, atau yang diseret ke jendela.
         if let Some(rx) = &self.pilih_berkas {
@@ -3105,6 +3294,7 @@ impl RustWaApp {
             })
             .on_hover_text("Lampirkan");
             let mut pilih: Option<bool> = None;
+            let mut polling = false;
             egui::Popup::menu(&tombol_lampiran).show(|ui| {
                 let warna = ui.visuals().text_color();
                 if ui
@@ -3123,9 +3313,18 @@ impl RustWaApp {
                 {
                     pilih = Some(true);
                 }
+                if ui
+                    .button(theme::label_ikon(ikon::POLLING, "Polling", warna))
+                    .clicked()
+                {
+                    polling = true;
+                }
             });
             if let Some(media) = pilih {
                 self.buka_pemilih_berkas(media);
+            }
+            if polling && let Some(open) = &self.state.open {
+                self.dialog_polling = Some(DialogPolling::baru(open.id.clone()));
             }
             let tombol_emoji = icon_button(ui, pal, 40.0, |p, c| {
                 icons::emoji(p, c, 24.0, pal.text_secondary)
@@ -4099,6 +4298,75 @@ mod tests {
         }
         assert!(ada(&teks, "Hapus chat Budi Santoso?"));
         assert!(app.konfirmasi.is_some(), "menunggu jawaban");
+    }
+
+    #[test]
+    fn dialog_polling_menyaring_pilihan_kosong_dan_kembar() {
+        let mut d = DialogPolling::baru("1203@g.us".into());
+        assert!(!d.bisa_dikirim());
+        d.pertanyaan = "  Makan di mana? ".into();
+        d.pilihan = vec![" Bakso ".into(), "".into(), "Bakso".into(), "Soto".into()];
+        assert_eq!(d.pilihan_sah(), ["Bakso", "Soto"]);
+        assert!(d.bisa_dikirim());
+        d.pilihan = vec!["Bakso".into(), "Bakso".into()];
+        assert!(!d.bisa_dikirim(), "dua pilihan sama dihitung satu");
+    }
+
+    #[test]
+    fn polling_menampilkan_hasil_dan_mengirim_pilihan() {
+        let mut app = app_online_dengan_data();
+        {
+            let store = lock_store(&app.store);
+            let mut s = store;
+            let mut p = pesan("1203@g.us", "p1", 400, "", false);
+            p.sender = "62822@s.whatsapp.net".into();
+            p.media = Some(Box::new(crate::model::InfoMedia {
+                jenis: crate::model::JenisMedia::Polling,
+                nama: Some("Makan di mana?".into()),
+                detail: Some("Bakso\nSoto".into()),
+                detik: 1,
+                ..Default::default()
+            }));
+            s.insert_message(&NewMessage {
+                message: p,
+                kind: ChatKind::Group,
+                read: true,
+                media_proto: None,
+            })
+            .unwrap();
+            s.set_suara(
+                "1203@g.us",
+                "p1",
+                "62822@s.whatsapp.net",
+                &["Soto".into()],
+                5,
+            )
+            .unwrap();
+        }
+        app.open_chat_by_id("1203@g.us");
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "Makan di mana?"));
+        assert!(ada(&teks, "Pilih satu"));
+        assert!(ada(&teks, "1 orang memilih"));
+        let m = app
+            .state
+            .open
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.id == "p1")
+            .unwrap()
+            .clone();
+        app.jalankan_aksi_pesan(
+            &egui::Context::default(),
+            AksiPesan::PilihPolling(m, vec!["Bakso".into()]),
+        );
+        let teks = gambar_teks(&mut app);
+        assert!(
+            ada(&teks, "2 orang memilih"),
+            "pilihan sendiri langsung tampil"
+        );
     }
 
     #[test]

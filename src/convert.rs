@@ -26,6 +26,43 @@ pub struct Inbound {
     pub name: Option<NameOffer>,
     /// Pemetaan LID → nomor yang ikut terbawa pesan ini (`sender_alt`).
     pub alias: Option<(String, String)>,
+    /// Rahasia polling, bila pesan ini polling.
+    pub polling: Option<RahasiaPolling>,
+}
+
+/// Rahasia sebuah polling: dibutuhkan untuk memilih dan membuka suara.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RahasiaPolling {
+    pub chat_id: ChatId,
+    pub msg_id: String,
+    /// JID pembuat polling (bagian dari kunci enkripsi suara).
+    pub creator: String,
+    pub secret: Vec<u8>,
+}
+
+/// Suara polling yang sudah terbuka (nama pilihan).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuaraPolling {
+    pub chat_id: ChatId,
+    pub poll_id: String,
+    /// JID pemilih atau [`SENDER_SAYA`].
+    pub voter: String,
+    pub pilihan: Vec<String>,
+    pub ts: i64,
+}
+
+/// Suara polling yang masih terenkripsi (dibuka di backend).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuaraTerenkripsi {
+    pub chat_id: ChatId,
+    pub poll_id: String,
+    /// Disimpan sebagai pemilih: JID atau [`SENDER_SAYA`].
+    pub voter: String,
+    /// JID pemilih sebenarnya, untuk membuka enkripsi.
+    pub voter_jid: String,
+    pub payload: Vec<u8>,
+    pub iv: Vec<u8>,
+    pub ts: i64,
 }
 
 /// Hasil menerjemahkan satu paket sinkronisasi riwayat.
@@ -35,6 +72,33 @@ pub struct HistoryImport {
     pub names: Vec<NameOffer>,
     /// Pengaturan chat dari ponsel: (chat, perubahan, waktu sematan).
     pub pengaturan: Vec<(ChatId, AksiChat, i64)>,
+    pub polling: Vec<RahasiaPolling>,
+    /// Suara polling yang sudah dibuka ponsel.
+    pub suara: Vec<SuaraPolling>,
+}
+
+/// Rahasia pesan (`messageContextInfo.messageSecret`) di pesan luar atau dalam.
+pub fn rahasia_pesan(message: &wa::Message) -> Option<Vec<u8>> {
+    let dari = |m: &wa::Message| {
+        m.message_context_info
+            .as_option()
+            .and_then(|c| c.message_secret.clone())
+            .filter(|s| s.len() == 32)
+    };
+    dari(message).or_else(|| dari(message.get_base_message()))
+}
+
+/// Nama pilihan polling yang cocok dengan hash SHA-256 dari ponsel/suara.
+pub fn pilihan_dari_hash(opsi: &[String], hash: &[Vec<u8>]) -> Vec<String> {
+    use whatsapp_rust::wacore::poll::compute_option_hash;
+    let mut out = Vec::new();
+    for o in opsi {
+        let h = compute_option_hash(o);
+        if hash.iter().any(|x| x.as_slice() == h) {
+            out.push(o.clone());
+        }
+    }
+    out
 }
 
 /// Merapikan JID bertipe teks (membuang bagian perangkat). Bila tidak bisa
@@ -289,6 +353,7 @@ pub fn isi_pesan(message: &wa::Message) -> Option<IsiPesan> {
             media: Some(InfoMedia {
                 jenis: JenisMedia::Polling,
                 nama: teks_opsi(&poll.name),
+                detik: poll.selectable_options_count.unwrap_or(0),
                 detail: Some(pilihan.join("\n")),
                 ..Default::default()
             }),
@@ -441,6 +506,8 @@ pub enum Aksi {
         from_me: bool,
         text: String,
     },
+    /// Suara polling terenkripsi.
+    Suara(Box<SuaraTerenkripsi>),
     /// Reaksi emoji pada pesan lain; emoji kosong berarti dicabut.
     Reaksi {
         chat_id: ChatId,
@@ -486,6 +553,47 @@ fn aksi_reaksi(m: &InboundMessage) -> Option<Aksi> {
     })
 }
 
+/// Suara polling (terenkripsi) untuk polling lain.
+fn aksi_suara(m: &InboundMessage) -> Option<Aksi> {
+    let base = m.message.get_base_message();
+    let suara = base.poll_update_message.as_option()?;
+    let poll_id = suara
+        .poll_creation_message_key
+        .as_option()?
+        .id
+        .clone()
+        .filter(|id| !id.is_empty())?;
+    let enc = suara.vote.as_option()?;
+    let src = &m.info.source;
+    if m.info.is_status_stanza {
+        return None;
+    }
+    let chat_id = chat_id_of(&MessageSourceRef {
+        chat: &src.chat,
+        is_group: src.is_group,
+        is_from_me: src.is_from_me,
+        sender_alt: src.sender_alt.as_ref(),
+        recipient_alt: src.recipient_alt.as_ref(),
+    });
+    ChatKind::from_jid(&chat_id)?;
+    Some(Aksi::Suara(Box::new(SuaraTerenkripsi {
+        chat_id,
+        poll_id,
+        voter: if src.is_from_me {
+            SENDER_SAYA.to_owned()
+        } else {
+            src.sender.to_non_ad_string()
+        },
+        voter_jid: src.sender.to_non_ad_string(),
+        payload: enc.enc_payload.clone()?,
+        iv: enc.enc_iv.clone()?,
+        ts: suara
+            .sender_timestamp_ms
+            .map(|ms| ms / 1000)
+            .unwrap_or_else(|| m.info.timestamp.as_secs()),
+    })))
+}
+
 /// Pesan protokol yang mengubah pesan lain (hapus atau edit).
 fn aksi_protokol(m: &InboundMessage) -> Option<Aksi> {
     use wa::message::protocol_message::Type;
@@ -516,6 +624,9 @@ pub fn inbound_aksi(m: &InboundMessage, own: &[String]) -> Option<Aksi> {
         return Some(aksi);
     }
     if let Some(aksi) = aksi_reaksi(m) {
+        return Some(aksi);
+    }
+    if let Some(aksi) = aksi_suara(m) {
         return Some(aksi);
     }
     inbound_to_new(m, own).map(|i| Aksi::Baru(Box::new(i)))
@@ -564,6 +675,7 @@ fn status_masuk(m: &InboundMessage) -> Option<Inbound> {
             source: NameSource::PushName,
         }),
         alias,
+        polling: None,
     })
 }
 
@@ -617,6 +729,17 @@ pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
         source: NameSource::PushName,
     });
     let (quote, forwarded) = kutipan_dan_diteruskan(&m.message, own);
+    let polling = isi
+        .media
+        .as_ref()
+        .filter(|media| media.jenis == JenisMedia::Polling)
+        .and_then(|_| rahasia_pesan(&m.message))
+        .map(|secret| RahasiaPolling {
+            chat_id: chat_id.clone(),
+            msg_id: info.id.as_str().to_owned(),
+            creator: src.sender.to_non_ad_string(),
+            secret,
+        });
 
     Some(Inbound {
         new: NewMessage {
@@ -644,6 +767,7 @@ pub fn inbound_to_new(m: &InboundMessage, own: &[String]) -> Option<Inbound> {
         },
         name,
         alias,
+        polling,
     })
 }
 
@@ -785,6 +909,66 @@ pub fn import_history(sync: &wa::HistorySync, own: &[String]) -> HistoryImport {
                 .as_option()
                 .map(|m| kutipan_dan_diteruskan(m, own))
                 .unwrap_or_default();
+            if let Some(media) = isi
+                .media
+                .as_ref()
+                .filter(|m| m.jenis == JenisMedia::Polling)
+            {
+                let pembuat = if from_me {
+                    own.first().cloned()
+                } else if kind == ChatKind::Group {
+                    key.participant
+                        .as_ref()
+                        .or(web.participant.as_ref())
+                        .map(|p| normalize_jid(p))
+                } else {
+                    key.remote_jid.as_ref().map(|j| normalize_jid(j))
+                };
+                let rahasia = web
+                    .message_secret
+                    .clone()
+                    .filter(|s| s.len() == 32)
+                    .or_else(|| web.message.as_option().and_then(rahasia_pesan));
+                if let (Some(creator), Some(secret)) = (pembuat, rahasia) {
+                    out.polling.push(RahasiaPolling {
+                        chat_id: chat_id.clone(),
+                        msg_id: id.clone(),
+                        creator,
+                        secret,
+                    });
+                }
+                let opsi: Vec<String> = media
+                    .detail
+                    .as_deref()
+                    .unwrap_or("")
+                    .lines()
+                    .map(str::to_owned)
+                    .collect();
+                for u in &web.poll_updates {
+                    let (Some(k), Some(vote)) =
+                        (u.poll_update_message_key.as_option(), u.vote.as_option())
+                    else {
+                        continue;
+                    };
+                    let voter = if k.from_me.unwrap_or(false) {
+                        SENDER_SAYA.to_owned()
+                    } else if kind == ChatKind::Group {
+                        match k.participant.as_ref() {
+                            Some(p) => normalize_jid(p),
+                            None => continue,
+                        }
+                    } else {
+                        chat_id.clone()
+                    };
+                    out.suara.push(SuaraPolling {
+                        chat_id: chat_id.clone(),
+                        poll_id: id.clone(),
+                        voter,
+                        pilihan: pilihan_dari_hash(&opsi, &vote.selected_options),
+                        ts: u.sender_timestamp_ms.map(|ms| ms / 1000).unwrap_or(0),
+                    });
+                }
+            }
 
             out.messages.push(NewMessage {
                 message: ChatMessage {
@@ -853,6 +1037,39 @@ pub fn contact_names(jid: &Jid, action: &wa::sync_action_value::ContactAction) -
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pilihan_polling_dari_hash_sha256() {
+        use whatsapp_rust::wacore::poll::compute_option_hash;
+        let opsi = vec!["Bakso".to_owned(), "Soto".to_owned(), "Nasi".to_owned()];
+        let hash = vec![
+            compute_option_hash("Nasi").to_vec(),
+            compute_option_hash("Bakso").to_vec(),
+            vec![0u8; 32],
+        ];
+        assert_eq!(pilihan_dari_hash(&opsi, &hash), ["Bakso", "Nasi"]);
+        assert!(pilihan_dari_hash(&opsi, &[]).is_empty());
+    }
+
+    #[test]
+    fn polling_menyimpan_jumlah_pilihan_dan_rahasia() {
+        let mut msg = wa::Message::default();
+        let mut p = wa::message::PollCreationMessage::default();
+        p.name = Some("Makan?".into());
+        p.selectable_options_count = Some(1);
+        for nama in ["A", "B"] {
+            let mut o = wa::message::poll_creation_message::Option::default();
+            o.option_name = Some(nama.into());
+            p.options.push(o);
+        }
+        msg.poll_creation_message_v3 = whatsapp_rust::waproto::protobuf::MessageField::some(p);
+        let mut ctx = wa::MessageContextInfo::default();
+        ctx.message_secret = Some(vec![9u8; 32]);
+        msg.message_context_info = whatsapp_rust::waproto::protobuf::MessageField::some(ctx);
+        let isi = isi_pesan(&msg).unwrap();
+        assert_eq!(isi.media.as_ref().unwrap().detik, 1);
+        assert_eq!(rahasia_pesan(&msg), Some(vec![9u8; 32]));
+    }
     use std::sync::Arc;
     use whatsapp_rust::Timestamp;
 

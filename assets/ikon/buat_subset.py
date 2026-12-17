@@ -67,6 +67,14 @@ REGULAR = {
     "PENYIMPANAN": "Storage24Regular",
     "BANTUAN": "QuestionCircle24Regular",
     "KAMERA": "Camera24Regular",
+    "POLLING": "Poll24Regular",
+    "TAUTAN": "Link24Regular",
+    "INFO": "Info24Regular",
+    "STIKER": "Sticker24Regular",
+    "PONSEL": "Phone24Regular",
+    "EKSPOR": "ArrowExportLtr24Regular",
+    "TEKS": "TextT24Regular",
+    "PAPAN_KETIK": "Keyboard24Regular",
 }
 FILLED = {
     "CHAT_ISI": "Chat24Filled",

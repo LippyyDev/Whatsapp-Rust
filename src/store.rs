@@ -66,6 +66,9 @@ impl From<rusqlite::Error> for StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
+/// Pembuat, rahasia, dan pilihan sebuah polling.
+pub type DataPolling = (String, Vec<u8>, Vec<String>);
+
 /// Penyimpanan yang dipakai bersama thread UI dan thread backend.
 pub type SharedStore = Arc<Mutex<Store>>;
 
@@ -545,7 +548,103 @@ impl Store {
         out.reverse();
         drop(stmt);
         self.lampirkan_reaksi(chat_id, &mut out)?;
+        self.lampirkan_suara(chat_id, &mut out)?;
         Ok(out)
+    }
+
+    fn lampirkan_suara(&self, chat_id: &str, pesan: &mut [ChatMessage]) -> StoreResult<()> {
+        if !pesan.iter().any(|m| {
+            m.media
+                .as_deref()
+                .is_some_and(|x| x.jenis == JenisMedia::Polling)
+        }) {
+            return Ok(());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT poll_id, voter, pilihan FROM suara WHERE chat_id = ?1 ORDER BY ts")?;
+        let mut suara: std::collections::HashMap<String, Vec<(String, Vec<String>)>> =
+            std::collections::HashMap::new();
+        for baris in stmt.query_map(params![chat_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })? {
+            let (poll, voter, pilihan) = baris?;
+            let pilihan = pilihan
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect();
+            suara.entry(poll).or_default().push((voter, pilihan));
+        }
+        for m in pesan {
+            if let Some(s) = suara.remove(&m.id) {
+                m.suara = s;
+            }
+        }
+        Ok(())
+    }
+
+    /// Menyimpan rahasia sebuah polling (untuk memilih dan membuka suara).
+    pub fn set_polling(
+        &self,
+        chat_id: &str,
+        msg_id: &str,
+        creator: &str,
+        secret: &[u8],
+    ) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO polling(chat_id, msg_id, creator, secret)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![chat_id, msg_id, creator, secret],
+        )?;
+        Ok(())
+    }
+
+    /// Rahasia, pembuat, dan pilihan sebuah polling.
+    pub fn polling(&self, chat_id: &str, msg_id: &str) -> StoreResult<Option<DataPolling>> {
+        let baris: Option<(String, Vec<u8>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT p.creator, p.secret, m.media_detail FROM polling p
+                 LEFT JOIN messages m ON m.chat_id = p.chat_id AND m.msg_id = p.msg_id
+                 WHERE p.chat_id = ?1 AND p.msg_id = ?2 LIMIT 1",
+                params![chat_id, msg_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(baris.map(|(creator, secret, detail)| {
+            let opsi = detail
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            (creator, secret, opsi)
+        }))
+    }
+
+    /// Menyimpan suara seseorang pada polling; suara yang lebih lama dari
+    /// yang tersimpan diabaikan. Pilihan kosong berarti suaranya dicabut.
+    /// `true` bila berubah.
+    pub fn set_suara(
+        &self,
+        chat_id: &str,
+        poll_id: &str,
+        voter: &str,
+        pilihan: &[String],
+        ts: i64,
+    ) -> StoreResult<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO suara(chat_id, poll_id, voter, pilihan, ts) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(chat_id, poll_id, voter) DO UPDATE
+             SET pilihan = excluded.pilihan, ts = excluded.ts
+             WHERE excluded.ts >= suara.ts AND suara.pilihan <> excluded.pilihan",
+            params![chat_id, poll_id, voter, pilihan.join("\n"), ts],
+        )?;
+        Ok(n > 0)
     }
 
     fn lampirkan_reaksi(&self, chat_id: &str, pesan: &mut [ChatMessage]) -> StoreResult<()> {
@@ -1217,6 +1316,7 @@ fn baris_pesan(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
             None => None,
         },
         reaksi: Vec::new(),
+        suara: Vec::new(),
     })
 }
 
@@ -1387,6 +1487,45 @@ mod tests {
         // Hapus chat: hilang dari daftar.
         assert!(s.hapus_chat(BUDI, None).unwrap());
         assert!(s.load_chats().unwrap().is_empty());
+    }
+
+    #[test]
+    fn polling_rahasia_dan_suara_terakhir_menang() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut p = pesan(GRUP, "p1", 10, "", false);
+        p.message.sender = "62822@s.whatsapp.net".into();
+        p.message.media = Some(Box::new(InfoMedia {
+            jenis: JenisMedia::Polling,
+            nama: Some("Makan di mana?".into()),
+            detail: Some("Bakso\nSoto\nNasi Padang".into()),
+            detik: 1,
+            ..Default::default()
+        }));
+        s.insert_message(&p).unwrap();
+        s.set_polling(GRUP, "p1", "62822@s.whatsapp.net", &[7u8; 32])
+            .unwrap();
+        let (creator, secret, opsi) = s.polling(GRUP, "p1").unwrap().unwrap();
+        assert_eq!(creator, "62822@s.whatsapp.net");
+        assert_eq!(secret, vec![7u8; 32]);
+        assert_eq!(opsi, ["Bakso", "Soto", "Nasi Padang"]);
+        assert!(s.polling(GRUP, "lain").unwrap().is_none());
+
+        let v = |x: &str| vec![x.to_owned()];
+        assert!(s.set_suara(GRUP, "p1", "a@lid", &v("Soto"), 20).unwrap());
+        assert!(s.set_suara(GRUP, "p1", "me", &v("Bakso"), 21).unwrap());
+        // Suara lama tidak menimpa yang baru.
+        assert!(!s.set_suara(GRUP, "p1", "a@lid", &v("Bakso"), 15).unwrap());
+        assert!(
+            s.set_suara(GRUP, "p1", "a@lid", &v("Nasi Padang"), 30)
+                .unwrap()
+        );
+        let m = s.load_messages(GRUP, 10).unwrap().remove(0);
+        assert_eq!(m.suara.len(), 2);
+        let opsi: Vec<&str> = ["Bakso", "Soto", "Nasi Padang"].to_vec();
+        let (jumlah, milik, pemilih) = crate::model::hasil_polling(&opsi, &m.suara);
+        assert_eq!(jumlah, [1, 0, 1]);
+        assert_eq!(milik, ["Bakso"]);
+        assert_eq!(pemilih, 2);
     }
 
     #[test]

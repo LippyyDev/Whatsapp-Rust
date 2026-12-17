@@ -286,7 +286,11 @@ fn ada_lid(batch: &[InboundMessage]) -> bool {
 
 /// Menyimpan pesan masuk dan mengabari UI untuk yang benar-benar baru.
 /// Idempoten, jadi aman dipanggil dari hook maupun dari event.
-async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Result<(), String> {
+async fn persist_inbound(
+    shared: &Arc<Shared>,
+    client: Option<&Arc<Client>>,
+    batch: &[InboundMessage],
+) -> Result<(), String> {
     let own = shared.own_ids();
     let aksi: Vec<convert::Aksi> = batch
         .iter()
@@ -297,12 +301,16 @@ async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Resu
     }
     let mut baru = Vec::new();
     let mut mutasi = Vec::new();
+    let mut suara = Vec::new();
     for a in aksi {
         match a {
             convert::Aksi::Baru(inbound) => baru.push(*inbound),
+            convert::Aksi::Suara(s) => suara.push(*s),
             lain => mutasi.push(lain),
         }
     }
+    let rahasia: Vec<convert::RahasiaPolling> =
+        baru.iter().filter_map(|c| c.polling.clone()).collect();
     let items: Vec<NewMessage> = baru.iter().map(|c| c.new.clone()).collect();
     let aliases: Vec<(String, String)> = baru.iter().filter_map(|c| c.alias.clone()).collect();
     let names: Vec<NameOffer> = baru.into_iter().filter_map(|c| c.name).collect();
@@ -310,6 +318,9 @@ async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Resu
 
     let (fresh_items, ada_perubahan) = db(&shared.store, move |store| {
         let fresh = store.insert_batch(&items)?;
+        for r in &rahasia {
+            store.set_polling(&r.chat_id, &r.msg_id, &r.creator, &r.secret)?;
+        }
         announce_names(store, &emit, names)?;
         announce_aliases(store, &emit, aliases)?;
         // Hapus/edit dijalankan setelah penyisipan agar yang datang dalam satu
@@ -334,7 +345,7 @@ async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Resu
                         Vec::new()
                     }
                 }
-                convert::Aksi::Baru(_) => Vec::new(),
+                convert::Aksi::Baru(_) | convert::Aksi::Suara(_) => Vec::new(),
             };
             ada_perubahan |= !chats.is_empty();
         }
@@ -347,6 +358,12 @@ async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Resu
     })
     .await?;
 
+    let mut ada_perubahan = ada_perubahan;
+    if let Some(client) = client {
+        for s in suara {
+            ada_perubahan |= buka_suara(shared, client, s).await;
+        }
+    }
     for item in fresh_items {
         shared.emit.emit(BackendEvent::Message {
             message: item.message,
@@ -357,6 +374,47 @@ async fn persist_inbound(shared: &Arc<Shared>, batch: &[InboundMessage]) -> Resu
         shared.emit.emit(BackendEvent::Reload);
     }
     Ok(())
+}
+
+/// Membuka satu suara polling terenkripsi dengan rahasia polling-nya lalu
+/// menyimpannya. `true` bila hasil polling berubah. Suara untuk polling
+/// yang rahasianya tidak tersimpan dilewati.
+async fn buka_suara(
+    shared: &Arc<Shared>,
+    client: &Arc<Client>,
+    s: convert::SuaraTerenkripsi,
+) -> bool {
+    let (chat, poll) = (s.chat_id.clone(), s.poll_id.clone());
+    let Ok(Some((creator, secret, opsi))) =
+        db(&shared.store, move |st| st.polling(&chat, &poll)).await
+    else {
+        log::info!("suara polling tanpa rahasia polling-nya dilewati");
+        return false;
+    };
+    let (Ok(creator), Ok(voter)) = (creator.parse::<Jid>(), s.voter_jid.parse::<Jid>()) else {
+        return false;
+    };
+    let teks = whatsapp_rust::PollVoteCiphertext {
+        enc_payload: &s.payload,
+        enc_iv: &s.iv,
+    };
+    let hash = match client
+        .polls()
+        .decrypt_vote_raw(teks, &secret, &s.poll_id, &creator, &voter)
+        .await
+    {
+        Ok(h) => h,
+        Err(e) => {
+            log::warn!("suara polling tidak bisa dibuka: {e}");
+            return false;
+        }
+    };
+    let pilihan = convert::pilihan_dari_hash(&opsi, &hash);
+    db(&shared.store, move |st| {
+        st.set_suara(&s.chat_id, &s.poll_id, &s.voter, &pilihan, s.ts)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Menaikkan centang pesan keluar menurut tanda terima dan mengabari UI.
@@ -412,7 +470,7 @@ impl InboundDurabilityHook for StoreHook {
         client: Arc<Client>,
         batch: &[InboundMessage],
     ) -> Result<(), HookError> {
-        persist_inbound(&self.shared, batch)
+        persist_inbound(&self.shared, Some(&client), batch)
             .await
             .map_err(|e| -> HookError { e.into() })?;
         if ada_lid(batch) {
@@ -497,7 +555,7 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
         }
         Event::Messages(batch) if !batch.hook_committed => {
             // Pesan yang tidak lewat hook (mis. hasil pemulihan PDO).
-            if let Err(e) = persist_inbound(&shared, &batch.messages).await {
+            if let Err(e) = persist_inbound(&shared, Some(&client), &batch.messages).await {
                 log::warn!("gagal menyimpan pesan: {e}");
             }
             if ada_lid(&batch.messages) {
@@ -726,6 +784,16 @@ async fn import_history(shared: &Arc<Shared>, lazy: LazyHistory) {
                 .atur_chat(chat, *aksi, *waktu)
                 .map_err(|e| e.to_string())?;
         }
+        for r in &import.polling {
+            guard
+                .set_polling(&r.chat_id, &r.msg_id, &r.creator, &r.secret)
+                .map_err(|e| e.to_string())?;
+        }
+        for v in &import.suara {
+            guard
+                .set_suara(&v.chat_id, &v.poll_id, &v.voter, &v.pilihan, v.ts)
+                .map_err(|e| e.to_string())?;
+        }
         Ok((import.messages.len(), baru))
     })
     .await;
@@ -831,6 +899,8 @@ async fn after_fatal(
             | Command::Blokir { .. }
             | Command::KeluarGrup { .. }
             | Command::KosongkanChat { .. }
+            | Command::PilihPolling { .. }
+            | Command::BuatPolling { .. }
             | Command::HapusChat { .. } => emit.emit(BackendEvent::Notice(
                 "Belum tersambung, pesan tidak dikirim.".into(),
             )),
@@ -1073,6 +1143,115 @@ async fn atur_chat_server(
         Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
             "Pengaturan chat gagal dikirim ke WhatsApp: {e}"
         ))),
+    }
+}
+
+/// Memilih jawaban polling (pilihan kosong mencabut suara).
+async fn pilih_polling(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    target: crate::events::TargetPesan,
+    pilihan: Vec<String>,
+) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let (chat, id) = (target.chat_id.clone(), target.msg_id.clone());
+    let rahasia = db(&shared.store, move |s| s.polling(&chat, &id)).await;
+    let Ok(Some((creator, secret, _))) = rahasia else {
+        shared.emit.emit(BackendEvent::Notice(
+            "Kunci polling ini tidak tersimpan di RustWA (polling lama), jadi pilih lewat ponsel."
+                .into(),
+        ));
+        return;
+    };
+    let (Ok(chat_jid), Ok(creator)) = (target.chat_id.parse::<Jid>(), creator.parse::<Jid>())
+    else {
+        return;
+    };
+    match client
+        .polls()
+        .vote_raw(chat_jid, &target.msg_id, &creator, &secret, &pilihan)
+        .await
+    {
+        Ok(_) => {
+            let ts = now_secs();
+            let simpan = db(&shared.store, move |s| {
+                s.set_suara(&target.chat_id, &target.msg_id, SENDER_SAYA, &pilihan, ts)
+            })
+            .await;
+            if simpan.is_ok() {
+                shared.emit.emit(BackendEvent::Reload);
+            }
+        }
+        Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
+            "Pilihan polling gagal dikirim: {e}"
+        ))),
+    }
+}
+
+/// Membuat polling baru di sebuah chat.
+async fn buat_polling(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    chat_id: String,
+    pertanyaan: String,
+    pilihan: Vec<String>,
+    banyak: bool,
+) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let (Some(kind), Ok(jid)) = (ChatKind::from_jid(&chat_id), chat_id.parse::<Jid>()) else {
+        return;
+    };
+    let jumlah = if banyak { pilihan.len() as u32 } else { 1 };
+    let dibuat = match client
+        .polls()
+        .create(jid, pertanyaan.trim(), &pilihan, jumlah)
+        .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            shared
+                .emit
+                .emit(BackendEvent::Notice(format!("Polling gagal dikirim: {e}")));
+            return;
+        }
+    };
+    let (hasil, creator, secret) = dibuat.into_parts();
+    let message = ChatMessage {
+        id: hasil.message_id.as_str().to_owned(),
+        chat_id: chat_id.clone(),
+        sender: SENDER_SAYA.to_owned(),
+        from_me: true,
+        timestamp: now_secs(),
+        status: MessageStatus::Terkirim,
+        media: Some(Box::new(crate::model::InfoMedia {
+            jenis: crate::model::JenisMedia::Polling,
+            nama: Some(pertanyaan.trim().to_owned()),
+            detail: Some(pilihan.join("\n")),
+            detik: jumlah,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let item = NewMessage {
+        message: message.clone(),
+        kind,
+        read: true,
+        media_proto: None,
+    };
+    let creator = creator.to_non_ad_string();
+    let secret = secret.as_bytes().to_vec();
+    let simpan = db(&shared.store, move |s| {
+        s.insert_message(&item)?;
+        s.set_polling(&item.message.chat_id, &item.message.id, &creator, &secret)
+    })
+    .await;
+    match simpan {
+        Ok(()) => shared.emit.emit(BackendEvent::Message { message, kind }),
+        Err(e) => log::warn!("polling terkirim tetapi gagal disimpan: {e}"),
     }
 }
 
@@ -1870,6 +2049,19 @@ async fn run_session(
                 }
                 Some(Command::HapusPesan { target, untuk_semua, ts }) => {
                     sends.spawn(hapus_pesan(client.clone(), shared.clone(), target, untuk_semua, ts));
+                }
+                Some(Command::PilihPolling { target, pilihan }) => {
+                    sends.spawn(pilih_polling(client.clone(), shared.clone(), target, pilihan));
+                }
+                Some(Command::BuatPolling { chat_id, pertanyaan, pilihan, banyak }) => {
+                    sends.spawn(buat_polling(
+                        client.clone(),
+                        shared.clone(),
+                        chat_id,
+                        pertanyaan,
+                        pilihan,
+                        banyak,
+                    ));
                 }
                 Some(Command::MuatInfoChat { chat_id }) => {
                     sends.spawn(muat_info_chat(client.clone(), shared.clone(), chat_id));
@@ -2935,7 +3127,7 @@ mod tests {
     async fn pesan_masuk_disimpan_lalu_dikabarkan_dan_tidak_ganda() {
         let (shared, rx) = shared_uji();
         let batch = [pesan_masuk("A1", "halo"), pesan_masuk("A2", "apa kabar")];
-        persist_inbound(&shared, &batch).await.unwrap();
+        persist_inbound(&shared, None, &batch).await.unwrap();
 
         let events = kosongkan(&rx);
         let pesan: Vec<_> = events
@@ -2952,7 +3144,7 @@ mod tests {
         )));
 
         // Pengiriman ulang (at-least-once dari pustaka) tidak boleh menggandakan.
-        persist_inbound(&shared, &batch).await.unwrap();
+        persist_inbound(&shared, None, &batch).await.unwrap();
         assert!(
             kosongkan(&rx)
                 .iter()
@@ -2973,7 +3165,7 @@ mod tests {
                 info
             }))
             .build();
-        persist_inbound(&shared, &[kosong]).await.unwrap();
+        persist_inbound(&shared, None, &[kosong]).await.unwrap();
         assert!(kosongkan(&rx).is_empty());
     }
 

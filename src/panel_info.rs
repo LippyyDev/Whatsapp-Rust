@@ -55,7 +55,7 @@ pub enum AksiPanel {
     KeBerbintang,
     KeMedia,
     /// Gulir percakapan ke pesan ini dan sorot sebentar.
-    LompatKe(ChatMessage),
+    LompatKe(Box<ChatMessage>),
     /// Bisukan selamanya (`true`) atau bunyikan lagi.
     Bisukan(bool),
     Blokir(bool),
@@ -137,7 +137,7 @@ pub fn panel(
                         ui.add_space(6.0);
                         for m in daftar.iter() {
                             if hasil_pesan(ui, pal, data, m, None).clicked() {
-                                aksi = Some(AksiPanel::LompatKe(m.clone()));
+                                aksi = Some(AksiPanel::LompatKe(Box::new(m.clone())));
                             }
                         }
                     });
@@ -466,7 +466,7 @@ fn isi_info(
             let sisi = ((ui.available_width() - 20.0 - 16.0) / 3.0).clamp(60.0, 110.0);
             for m in media.iter().take(3) {
                 if kotak_media(ui, pal, view, m, sisi).clicked() {
-                    aksi = Some(AksiPanel::LompatKe(m.clone()));
+                    aksi = Some(AksiPanel::LompatKe(Box::new(m.clone())));
                 }
             }
         });
@@ -729,7 +729,7 @@ fn kisi_media(
                         ))
                         .clicked()
                     {
-                        aksi = Some(AksiPanel::LompatKe((*m).clone()));
+                        aksi = Some(AksiPanel::LompatKe(Box::new((*m).clone())));
                     }
                 }
             });
@@ -783,7 +783,7 @@ fn kisi_media(
                 pal.text_secondary,
             );
             if resp.clicked() {
-                aksi = Some(AksiPanel::LompatKe(m.clone()));
+                aksi = Some(AksiPanel::LompatKe(Box::new(m.clone())));
             }
         }
     }
@@ -1000,7 +1000,7 @@ fn isi_cari(
         .show(ui, |ui| {
             for m in hasil {
                 if hasil_pesan(ui, pal, data, m, Some(dicari)).clicked() {
-                    aksi = Some(AksiPanel::LompatKe(m.clone()));
+                    aksi = Some(AksiPanel::LompatKe(Box::new(m.clone())));
                 }
             }
         });

@@ -120,6 +120,8 @@ pub struct ChatMessage {
     pub reaksi: Vec<(String, String)>,
     /// Ditandai berbintang.
     pub starred: bool,
+    /// Suara polling: (siapa, pilihannya). Siapa = JID atau [`SENDER_SAYA`].
+    pub suara: Vec<(String, Vec<String>)>,
 }
 
 /// Ringkasan reaksi untuk ditampilkan: emoji berbeda (paling banyak 3,
@@ -238,7 +240,8 @@ pub struct InfoMedia {
     pub thumb: Option<Vec<u8>>,
     pub lebar: u32,
     pub tinggi: u32,
-    /// Durasi video/audio dalam detik.
+    /// Durasi video/audio dalam detik. Untuk polling: jumlah pilihan yang
+    /// boleh dipilih (1 = satu saja).
     pub detik: u32,
     /// Nama berkas (dokumen), nama tempat (lokasi), nama kontak, atau
     /// pertanyaan polling.
@@ -453,6 +456,32 @@ pub fn ringkasan_anggota(
         nama.push("Anda".to_owned());
     }
     nama.join(", ")
+}
+
+/// Hasil polling: jumlah suara per pilihan (urut seperti pilihannya),
+/// pilihan sendiri, dan jumlah orang yang memilih.
+pub fn hasil_polling(
+    pilihan: &[&str],
+    suara: &[(String, Vec<String>)],
+) -> (Vec<usize>, Vec<String>, usize) {
+    let mut jumlah = vec![0usize; pilihan.len()];
+    let mut milik_saya = Vec::new();
+    let mut pemilih = 0;
+    for (siapa, dipilih) in suara {
+        if dipilih.is_empty() {
+            continue;
+        }
+        pemilih += 1;
+        for d in dipilih {
+            if let Some(i) = pilihan.iter().position(|p| p == d) {
+                jumlah[i] += 1;
+            }
+        }
+        if siapa == SENDER_SAYA {
+            milik_saya = dipilih.clone();
+        }
+    }
+    (jumlah, milik_saya, pemilih)
 }
 
 /// Teks pengganti untuk pesan yang dihapus.

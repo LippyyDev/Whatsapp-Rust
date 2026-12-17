@@ -106,6 +106,18 @@ pub enum Command {
         chat_id: ChatId,
         pesan: Vec<(String, String)>,
     },
+    /// Pilih jawaban polling (pilihan kosong mencabut suara).
+    PilihPolling {
+        target: TargetPesan,
+        pilihan: Vec<String>,
+    },
+    /// Buat polling baru. `banyak`: boleh memilih lebih dari satu.
+    BuatPolling {
+        chat_id: ChatId,
+        pertanyaan: String,
+        pilihan: Vec<String>,
+        banyak: bool,
+    },
     /// Muat info chat: info dan status blokir kontak, atau metadata grup.
     MuatInfoChat {
         chat_id: ChatId,

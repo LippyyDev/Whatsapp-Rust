@@ -196,7 +196,7 @@ pub fn message_row(
     let gambar_baris = |ui: &mut egui::Ui| -> egui::Rect {
         if msg.from_me {
             ui.with_layout(Layout::top_down(Align::RIGHT), |ui| {
-                bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks)
+                bubble(ui, pal, view, names, msg, kind, awal, offset, maks)
             })
             .inner
         } else {
@@ -208,7 +208,7 @@ pub fn message_row(
                         view.gambar(ui, rect.center(), 14.0, &msg.sender, false, pal);
                     }
                 }
-                bubble(ui, pal, view.media, names, msg, kind, awal, offset, maks)
+                bubble(ui, pal, view, names, msg, kind, awal, offset, maks)
             })
             .inner
         }
@@ -345,6 +345,8 @@ pub enum AksiPesan {
     Hapus(Vec<ChatMessage>),
     HapusUntukSaya(ChatMessage),
     HapusUntukSemua(ChatMessage),
+    /// Kirim pilihan polling (seluruh pilihan sendiri; kosong = cabut).
+    PilihPolling(ChatMessage, Vec<String>),
 }
 
 /// Reaksi cepat seperti di WhatsApp.
@@ -578,7 +580,7 @@ fn nama_kutipan(q: &Quote, names: &NameBook) -> String {
 fn bubble(
     ui: &mut egui::Ui,
     pal: &Palette,
-    mv: Option<&MediaView>,
+    view: &AvatarView,
     names: &NameBook,
     msg: &ChatMessage,
     kind: ChatKind,
@@ -586,6 +588,7 @@ fn bubble(
     offset: i32,
     maks_luar: f32,
 ) -> egui::Rect {
+    let mv = view.media;
     const PAD_X: f32 = 9.0;
     const CELAH: f32 = 10.0;
     let grup_masuk = kind == ChatKind::Group && !msg.from_me;
@@ -780,7 +783,7 @@ fn bubble(
                 let mut rect_media = None;
                 if let Some(m) = media {
                     let pertama = !ada_nama && !msg.forwarded && kutipan.is_none();
-                    rect_media = Some(kotak_media(ui, pal, mv, msg, m, perlu, pertama));
+                    rect_media = Some(kotak_media(ui, pal, view, msg, m, perlu, pertama));
                     if !teks_kosong {
                         ui.add_space(3.0);
                     }
@@ -912,12 +915,13 @@ fn tombol_bulat(p: &egui::Painter, c: Pos2, r: f32) {
 fn kotak_media(
     ui: &mut egui::Ui,
     pal: &Palette,
-    mv: Option<&MediaView>,
+    view: &AvatarView,
     msg: &ChatMessage,
     m: &InfoMedia,
     lebar: f32,
     pertama: bool,
 ) -> egui::Rect {
+    let mv = view.media;
     let slot = mv.and_then(|v| v.slot(&msg.chat_id, &msg.id));
     let minta = |buka: bool| {
         if let Some(v) = mv {
@@ -1087,8 +1091,12 @@ fn kotak_media(
             atas.unwrap_or(rect)
         }
         JenisMedia::Polling => {
+            let opsi: Vec<&str> = m.detail.as_deref().unwrap_or("").lines().collect();
+            let (jumlah, milik_saya, pemilih) = crate::model::hasil_polling(&opsi, &msg.suara);
+            let banyak = m.detik != 1;
+            let terbesar = jumlah.iter().copied().max().unwrap_or(0).max(1);
             let r = ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add(
                     egui::Label::new(theme::job_teks(
                         m.nama.as_deref().unwrap_or("Polling"),
@@ -1099,36 +1107,130 @@ fn kotak_media(
                     .wrap(),
                 );
                 ui.label(
-                    RichText::new("Pilih satu atau lebih")
-                        .size(12.0)
-                        .color(pal.text_secondary),
+                    RichText::new(if banyak {
+                        "Pilih satu atau lebih"
+                    } else {
+                        "Pilih satu"
+                    })
+                    .size(12.0)
+                    .color(pal.text_secondary),
                 );
-                for opsi in m.detail.as_deref().unwrap_or("").lines() {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                        ui.painter().circle_stroke(
-                            r.center(),
-                            8.0,
+                ui.add_space(4.0);
+                let mut pilihan_baru: Option<Vec<String>> = None;
+                for (i, o) in opsi.iter().enumerate() {
+                    let dipilih = milik_saya.iter().any(|x| x == o);
+                    let (baris, resp) =
+                        ui.allocate_exact_size(vec2(lebar.max(220.0), 44.0), Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(
+                            baris.expand2(vec2(4.0, 0.0)),
+                            6.0,
+                            pal.row_hover.gamma_multiply(0.5),
+                        );
+                    }
+                    // Kotak centang (banyak) atau tombol radio (satu).
+                    let c = pos2(baris.left() + 10.0, baris.top() + 14.0);
+                    if dipilih {
+                        if banyak {
+                            p.rect_filled(
+                                egui::Rect::from_center_size(c, vec2(18.0, 18.0)),
+                                4.0,
+                                pal.accent,
+                            );
+                        } else {
+                            p.circle_filled(c, 9.0, pal.accent);
+                        }
+                        crate::icons::check(p, c, 12.0, pal.on_accent);
+                    } else if banyak {
+                        p.rect_stroke(
+                            egui::Rect::from_center_size(c, vec2(17.0, 17.0)),
+                            4.0,
                             Stroke::new(1.5, pal.text_secondary),
+                            egui::StrokeKind::Inside,
                         );
-                        ui.add(
-                            egui::Label::new(theme::job_teks(
-                                opsi,
-                                theme::font(14.0),
-                                pal.text,
-                                lebar - 30.0,
-                            ))
-                            .wrap(),
-                        );
-                    });
+                    } else {
+                        p.circle_stroke(c, 8.5, Stroke::new(1.5, pal.text_secondary));
+                    }
+                    let x = baris.left() + 30.0;
+                    let n = jumlah.get(i).copied().unwrap_or(0);
+                    let g_n =
+                        p.layout_no_wrap(n.to_string(), theme::font(13.0), pal.text_secondary);
+                    let g = crate::app::satu_baris(
+                        ui,
+                        o,
+                        theme::font(14.0),
+                        pal.text,
+                        baris.right() - x - g_n.size().x - 10.0,
+                    );
+                    let p = ui.painter();
+                    p.galley(pos2(x, c.y - g.size().y / 2.0), g, pal.text);
+                    p.galley(
+                        pos2(baris.right() - g_n.size().x, c.y - g_n.size().y / 2.0),
+                        g_n,
+                        pal.text_secondary,
+                    );
+                    // Bilah hasil.
+                    let bilah = egui::Rect::from_min_max(
+                        pos2(x, baris.top() + 30.0),
+                        pos2(baris.right(), baris.top() + 35.0),
+                    );
+                    p.rect_filled(bilah, 3.0, pal.text_secondary.gamma_multiply(0.25));
+                    if n > 0 {
+                        let mut isi = bilah;
+                        isi.set_right(bilah.left() + bilah.width() * n as f32 / terbesar as f32);
+                        p.rect_filled(isi, 3.0, pal.accent);
+                    }
+                    if n > 0
+                        && let Some(names) = view.names
+                    {
+                        let siapa: Vec<String> = msg
+                            .suara
+                            .iter()
+                            .filter(|(_, d)| d.iter().any(|x| x == o))
+                            .map(|(v, _)| {
+                                if v == crate::model::SENDER_SAYA {
+                                    "Anda".to_owned()
+                                } else {
+                                    crate::model::display_title(v, ChatKind::Direct, names)
+                                }
+                            })
+                            .collect();
+                        resp.clone().on_hover_text(siapa.join("\n"));
+                    }
+                    if resp.clicked() {
+                        let mut baru: Vec<String> = if banyak {
+                            milik_saya.clone()
+                        } else {
+                            Vec::new()
+                        };
+                        if dipilih {
+                            baru.retain(|x| x != o);
+                        } else {
+                            baru.push((*o).to_owned());
+                        }
+                        // Urutkan seperti urutan pilihan.
+                        baru.sort_by_key(|x| opsi.iter().position(|p| p == x));
+                        pilihan_baru = Some(baru);
+                    }
                 }
+                ui.add_space(2.0);
                 ui.label(
-                    RichText::new("Untuk memilih dan melihat hasil, buka di ponsel.")
-                        .size(11.5)
-                        .italics()
-                        .color(pal.text_secondary),
+                    RichText::new(match pemilih {
+                        0 => "Belum ada suara".to_owned(),
+                        n => format!("{n} orang memilih"),
+                    })
+                    .size(12.0)
+                    .color(pal.text_secondary),
                 );
+                pilihan_baru
             });
+            if let Some(baru) = r.inner
+                && let Some(aksi) = view.aksi
+            {
+                *aksi.borrow_mut() = Some(AksiPesan::PilihPolling(msg.clone(), baru));
+            }
             r.response.rect
         }
         _ => {

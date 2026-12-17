@@ -441,6 +441,36 @@ fn data_contoh() -> SharedStore {
     store.set_reaksi(RINA, "r5", RINA, "👍", sekarang).unwrap();
     store.set_reaksi(BUDI, "b5", "me", "❤️", sekarang).unwrap();
     store.set_reaksi(BUDI, "b5", BUDI, "❤️", sekarang).unwrap();
+    // Polling di grup, dengan suara.
+    let mut poll = pesan(
+        GRUP,
+        "g5",
+        "62822000222@s.whatsapp.net",
+        Some("Sari"),
+        sekarang - m,
+        "",
+        false,
+    );
+    poll.message.media = Some(Box::new(InfoMedia {
+        jenis: JenisMedia::Polling,
+        nama: Some("Makan siang setelah rapat di mana?".into()),
+        detail: Some("Bakso Pak Kumis\nSoto Lamongan\nNasi Padang".into()),
+        detik: 1,
+        ..Default::default()
+    }));
+    store.insert_message(&poll).unwrap();
+    store
+        .set_polling(GRUP, "g5", "62822000222@s.whatsapp.net", &[1u8; 32])
+        .unwrap();
+    for (siapa, pilih) in [
+        ("62822000222@s.whatsapp.net", "Soto Lamongan"),
+        ("180000000000001@lid", "Soto Lamongan"),
+        ("me", "Nasi Padang"),
+    ] {
+        store
+            .set_suara(GRUP, "g5", siapa, &[pilih.to_owned()], sekarang)
+            .unwrap();
+    }
     store.set_bintang(BUDI, "b2", true).unwrap();
     store.set_bintang(BUDI, "b3", true).unwrap();
     // Contoh pengaturan chat: Budi disematkan, grup keluarga dibisukan,
@@ -679,6 +709,19 @@ fn main() -> eframe::Result {
                                 media_total: 0,
                                 bintang: 0,
                             });
+                        }
+                        "polling" => {
+                            app.open_chat_by_id(GRUP);
+                            app.buka_dialog_polling(Some(rustwa::app::DialogPolling {
+                                chat_id: GRUP.into(),
+                                pertanyaan: "Kapan rapat berikutnya?".into(),
+                                pilihan: vec![
+                                    "Senin pagi".into(),
+                                    "Rabu siang".into(),
+                                    String::new(),
+                                ],
+                                banyak: true,
+                            }));
                         }
                         "logout" => {
                             app.open_chat_by_id(BUDI);
