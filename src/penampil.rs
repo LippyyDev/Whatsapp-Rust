@@ -283,10 +283,18 @@ impl Video {
                 }
             }
         }
-        // Selesai: semua bingkai sudah tampil dan waktunya habis.
-        if self.main && self.dekoder.habis() && self.berikut.is_none() {
+        // Selesai: dekoder habis dan waktunya sudah sampai akhir. Bingkai
+        // yang masih tertahan (waktu tampilnya melewati durasi) ditampilkan.
+        if self.main && self.dekoder.habis() {
             let t = self.detik(suara);
-            if t >= self.info.durasi - 0.05 || self.pcm.is_none() {
+            if t >= self.info.durasi - 0.05 || (self.berikut.is_none() && self.pcm.is_none()) {
+                if let Some(b) = self.berikut.take() {
+                    let gambar =
+                        egui::ColorImage::from_rgba_unmultiplied([b.lebar, b.tinggi], &b.rgba);
+                    if let Some(t) = &mut self.tekstur {
+                        t.set(gambar, egui::TextureOptions::LINEAR);
+                    }
+                }
                 self.posisi = self.info.durasi;
                 self.main = false;
                 self.dasar = None;
@@ -1258,6 +1266,24 @@ mod tests {
             siapkan(&video, data("video.mp4"), None),
             IsiPenampil::Video(_)
         ));
+    }
+
+    #[test]
+    fn video_berhenti_sendiri_di_akhir() {
+        let ctx = egui::Context::default();
+        let mut v = Video::buka(data("video.mp4")).unwrap();
+        v.putar(None);
+        let batas = Instant::now();
+        while v.main && batas.elapsed().as_secs() < 10 {
+            v.perbarui(&ctx, None);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!v.main, "berhenti setelah {:?}", batas.elapsed());
+        assert!((v.detik(None) - v.info.durasi).abs() < 1e-9);
+        assert!(v.tekstur.is_some());
+        // Putar lagi dari awal.
+        v.putar(None);
+        assert!(v.detik(None) < 0.2);
     }
 
     #[test]

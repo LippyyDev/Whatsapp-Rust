@@ -473,6 +473,12 @@ fn dekode_video(
         )
     };
     let panjang = usize::from(avcc.length_size_minus_one) + 1;
+    // Video ber-B-frame menggeser waktu tampil semua bingkai (biasanya 1-2
+    // bingkai; daftar edit MP4 yang mengoreksinya tidak dibaca pustaka mp4).
+    // Waktu tampil sampel pertama dijadikan titik nol.
+    let dasar = mp4.read_sample(id, 1).ok().flatten().map_or(0, |s| {
+        (s.start_time as i64 + i64::from(s.rendering_offset)).max(0) as u64
+    });
     // Cari bingkai kunci terakhir yang tidak melewati `dari_ms`.
     let mut mulai = 1u32;
     if dari_ms > 0 {
@@ -480,7 +486,7 @@ fn dekode_video(
             let Ok(Some(s)) = mp4.read_sample(id, i) else {
                 continue;
             };
-            if s.start_time * 1000 / skala > dari_ms {
+            if s.start_time.saturating_sub(dasar.min(s.start_time)) * 1000 / skala > dari_ms {
                 break;
             }
             if s.is_sync {
@@ -521,7 +527,7 @@ fn dekode_video(
             continue;
         };
         let tampil = (s.start_time as i64 + i64::from(s.rendering_offset)).max(0) as u64;
-        menunggu.push(Reverse(tampil * 1000 / skala));
+        menunggu.push(Reverse(tampil.saturating_sub(dasar) * 1000 / skala));
         buf.clear();
         if s.is_sync {
             for sps in &avcc.sequence_parameter_sets {
@@ -815,6 +821,8 @@ mod tests {
             }
         }
         assert_eq!(ms.len(), 10, "semua bingkai: {ms:?}");
+        assert_eq!(ms[0], 0, "bingkai pertama di titik nol: {ms:?}");
+        assert!(*ms.last().unwrap() < 1000, "semua dalam durasi: {ms:?}");
         assert!(
             ms.windows(2).all(|w| w[0] < w[1]),
             "urut waktu tampil: {ms:?}"

@@ -5,6 +5,10 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/); ve
 ## [Belum dirilis]
 
 ### Ditambahkan
+- Penampil foto layar penuh: zoom, geser, berikut/sebelumnya, deretan gambar kecil, simpan sebagai, buka di aplikasi lain, teruskan, lihat di chat.
+- Pemutar video MP4/H.264 di dalam aplikasi, dengan suara; video Status juga diputar.
+- Pesan suara dan audio diputar di gelembung: gelombang suara, lompat dengan klik, kecepatan 1×/1,5×/2×.
+- Pratinjau dokumen: PDF per halaman (zoom) dan berkas teks; halaman pertama PDF tampil di gelembung.
 - Panel info kontak/grup di kanan percakapan: info/deskripsi, media dan dokumen, pesan berbintang, anggota grup dengan admin, bisukan, blokir/buka blokir, keluar grup, kosongkan chat, hapus chat.
 - Cari di dalam chat (Ctrl+Shift+F) dengan lompat ke pesan dan sorotan.
 - Polling: memilih jawaban, hasil suara per pilihan, nama pemilih, dan membuat polling baru.

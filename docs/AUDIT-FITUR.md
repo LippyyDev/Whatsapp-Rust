@@ -85,11 +85,11 @@ Terakhir diperbarui bersama commit yang menambahkan panel info, cari di dalam ch
 
 | Fitur | Status | Pustaka | Catatan |
 |---|---|---|---|
-| Foto (lihat) | ✅ | ✔ `download` | Diunduh otomatis saat terlihat; klik membuka ukuran penuh. |
+| Foto (lihat) | ✅ | ✔ `download` | Diunduh otomatis saat terlihat; klik membuka penampil layar penuh (zoom, geser, berikut/sebelumnya, simpan sebagai). |
 | Stiker (lihat) | ✅ | ✔ | Tampil tanpa gelembung; stiker WebP bergerak diputar (maks. 90 bingkai). Stiker Lottie tampil sebagai penanda. |
-| Video, GIF (lihat) | 🟡 | ✔ | Gambar kecil + durasi; klik mengunduh dan membuka di pemutar Windows (belum diputar di dalam aplikasi). |
-| Pesan suara, audio | 🟡 | ✔ | Klik mengunduh dan membuka di pemutar Windows; belum ada gelombang suara dan pemutar di dalam aplikasi. |
-| Dokumen | ✅ | ✔ | Nama, jenis, halaman, ukuran; klik membuka dengan aplikasi bawaan. |
+| Video, GIF (lihat) | ✅ | ✔ | Diputar di dalam aplikasi (MP4/H.264 + suara AAC): putar/jeda, bilah waktu. Format selain H.264 dibuka di aplikasi lain. |
+| Pesan suara, audio | ✅ | ✔ | Diputar di gelembung: gelombang suara, lompat, kecepatan 1×/1,5×/2× (nada ikut naik). |
+| Dokumen | ✅ | ✔ | Nama, jenis, halaman, ukuran, gambar halaman pertama; klik membuka pratinjau (PDF per halaman, berkas teks) atau aplikasi lain. |
 | Lokasi | ✅ | — | Nama + alamat; klik membuka Google Maps. |
 | Kartu kontak | ✅ | — | |
 | Polling | ✅ | ✔ `polls()` | Memilih (satu/banyak), jumlah suara, nama pemilih, membuat polling (tombol +). Polling yang tersimpan oleh versi lama tidak bisa dipilih karena kuncinya tidak tersimpan. |
@@ -157,15 +157,15 @@ Fitur ZapFast yang sudah ada di RustWA: balasan, edit, reaksi, teruskan,
 kirim foto/berkas, polling (memilih dan membuat), stiker bergerak, memuat
 riwayat lama dari ponsel, ekspor riwayat, tautan dengan kode nomor telepon,
 pintasan keyboard, notifikasi, tema terang/gelap/sistem, bahasa Indonesia.
-Yang belum: memutar video, GIF, dan pesan suara di dalam aplikasi; merekam
-dan mengirim pesan suara; mengirim stiker dan GIF; beberapa akun dalam satu
+Juga sudah: memutar video dan pesan suara di dalam aplikasi. Yang belum:
+merekam dan mengirim pesan suara; mengirim stiker dan GIF; beberapa akun dalam satu
 jendela; kunci aplikasi/kunci chat; ikon di system tray; pilih teks lintas
 pesan; tema warna kustom.
 
 ## Urutan pengerjaan berikutnya
 
-1. Pesan suara: memutar di dalam aplikasi, lalu merekam dan mengirim
-   (butuh penyandi Opus; perlu diuji pada build Windows).
+1. Merekam dan mengirim pesan suara (penyandi Opus Rust murni sudah
+   tersedia; perlu diuji dengan mikrofon di Windows).
 2. Mengirim stiker dari stiker yang pernah diterima.
 3. Ikon di system tray dan klik notifikasi membuka chatnya.
 4. Membuat status dengan daftar penerima yang mengikuti privasi status.

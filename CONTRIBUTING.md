@@ -15,17 +15,18 @@ Buka [issue baru](https://github.com/LippyyDev/Whatsapp-Rust/issues/new/choose) 
 ## Mengirim perubahan
 
 1. Fork repositori dan buat cabang dari `main`.
-2. Pastikan semuanya lolos sebelum membuka pull request:
+2. Di Linux, pasang dulu pustaka pengembang ALSA untuk keluaran suara (`sudo apt install libasound2-dev`) dan kompilator C++ untuk OpenH264. Di Windows tidak perlu apa-apa selain Rust.
+3. Pastikan semuanya lolos sebelum membuka pull request:
    ```bash
    cargo fmt --all -- --check
    cargo clippy --all-targets -- -D warnings
    cargo test
    ```
-3. Untuk perubahan tampilan, periksa dengan pratinjau (tanpa akun dan jaringan), lalu lampirkan tangkapan layarnya:
+4. Untuk perubahan tampilan, periksa dengan pratinjau (tanpa akun dan jaringan), lalu lampirkan tangkapan layarnya:
    ```bash
    cargo run --example pratinjau -- chat
    ```
-4. Tulis pesan commit dan teks antarmuka dalam bahasa Indonesia.
+5. Tulis pesan commit dan teks antarmuka dalam bahasa Indonesia.
 
 ## Pedoman kode
 

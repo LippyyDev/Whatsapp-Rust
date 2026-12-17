@@ -23,7 +23,9 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
   <img src="docs/screenshots/grup.png" width="49%" alt="Grup dengan polling">
   <img src="docs/screenshots/info-grup.png" width="49%" alt="Info grup">
   <img src="docs/screenshots/cari.png" width="49%" alt="Cari di dalam chat">
-  <img src="docs/screenshots/lampiran.png" width="49%" alt="Lampiran">
+  <img src="docs/screenshots/lampiran.png" width="49%" alt="Lampiran, pesan suara, dan dokumen">
+  <img src="docs/screenshots/penampil-video.png" width="49%" alt="Pemutar video">
+  <img src="docs/screenshots/penampil-pdf.png" width="49%" alt="Pratinjau PDF">
   <img src="docs/screenshots/status.png" width="49%" alt="Status">
   <img src="docs/screenshots/saluran.png" width="49%" alt="Saluran">
   <img src="docs/screenshots/pengaturan.png" width="49%" alt="Pengaturan">
@@ -64,7 +66,11 @@ Antarmuka native (egui, bukan WebView), ringan, dan berbahasa Indonesia.
 - Ambil pesan lama dari ponsel; lengkapi foto dan kutipan pada pesan lama.
 
 **Lampiran**
-- Lihat foto dan stiker (**stiker bergerak ikut diputar**); video, dokumen, dan pesan suara dibuka dengan aplikasi bawaan Windows; lokasi dan kartu kontak ditampilkan.
+- **Penampil foto layar penuh**: zoom (roda tetikus atau klik ganda), geser, foto berikut/sebelumnya (tombol panah), deretan gambar kecil, simpan sebagai, buka di aplikasi lain.
+- **Pemutar video di dalam aplikasi** (MP4/H.264 dengan suara), langsung diputar, putar/jeda (Spasi), bilah waktu. Video di Status juga.
+- **Pesan suara dan audio diputar di gelembung**: gelombang suara, klik untuk melompat, kecepatan 1×/1,5×/2×.
+- **Pratinjau dokumen**: PDF dirender per halaman dengan zoom, berkas teks (txt, csv, json, kode) ditampilkan langsung; halaman pertama PDF tampil di gelembung.
+- Stiker (stiker bergerak ikut diputar), lokasi, dan kartu kontak ditampilkan.
 - **Polling**: pilih jawaban, lihat jumlah suara dan siapa yang memilih, dan **buat polling** sendiri.
 - **Kirim foto, video, audio, dan dokumen** lewat tombol **+** atau seret berkas ke jendela.
 
@@ -84,7 +90,8 @@ Status lengkap per fitur dibanding WhatsApp Desktop ada di [docs/AUDIT-FITUR.md]
 Versi ini masih **beta**. Yang perlu diketahui sebelum memakainya:
 
 - **Panggilan suara/video belum bisa** dilakukan atau dijawab; panggilan masuk hanya bisa ditolak.
-- **Video, GIF, dan pesan suara tidak diputar di dalam aplikasi**; semuanya dibuka di pemutar Windows. Stiker animasi Lottie tampil sebagai penanda.
+- Pemutar video hanya untuk **MP4/H.264** (format video WhatsApp); format lain (HEVC, VP9, WebM) dibuka di aplikasi lain. Kecepatan 1,5×/2× pada pesan suara ikut menaikkan nada suara. Stiker animasi Lottie tampil sebagai penanda.
+- Pratinjau dokumen untuk PDF, teks, dan gambar; dokumen Office (Word, Excel, PowerPoint) dibuka di aplikasi lain. PDF yang rumit bisa tampil sedikit berbeda.
 - **Belum bisa merekam pesan suara**, mengirim stiker/GIF, atau membuat status (pustaka mewajibkan daftar penerima status disusun sendiri; ditunda supaya status tidak terkirim ke orang yang salah).
 - **Saluran hanya bisa dibaca** (tanpa reaksi dan balasan).
 - Polling yang tersimpan sebelum versi ini tidak bisa dipilih dari RustWA (kuncinya tidak ikut tersimpan); pilih lewat ponsel.
@@ -147,7 +154,7 @@ cargo run --release                      # jalankan (akan menyambung ke WhatsApp
 cargo run --example pratinjau -- chat    # lihat UI dengan data contoh, tanpa jaringan
 ```
 
-Layar pratinjau: `qr`, `nomor`, `kode`, `kedaluwarsa`, `chat`, `grup`, `info`, `infogrup`, `cari`, `berbintang`, `polling`, `media`, `balas`, `status`, `saluran`, `komunitas`, `panggilan`, `pengaturan`, `privasi`, `logout`. Tambahkan `RUSTWA_TEMA=terang` untuk tema terang.
+Layar pratinjau: `qr`, `nomor`, `kode`, `kedaluwarsa`, `chat`, `grup`, `info`, `infogrup`, `cari`, `berbintang`, `polling`, `foto`, `video`, `pdf`, `media`, `balas`, `status`, `saluran`, `komunitas`, `panggilan`, `pengaturan`, `privasi`, `logout`. Tambahkan `RUSTWA_TEMA=terang` untuk tema terang.
 
 Installer dibuat dengan NSIS (`installer/rustwa.nsi`); lihat workflow [`.github/workflows/windows.yml`](.github/workflows/windows.yml).
 
@@ -163,13 +170,14 @@ UI berjalan di thread utama (egui), sedangkan koneksi WhatsApp ([whatsapp-rust](
 | `backend`, `net`, `diag` | Thread tokio: bot, unduh/unggah, aksi chat, dialer jaringan, diagnosis |
 | `app`, `chatview`, `panel_info`, `bagian`, `layar_pengaturan` | UI: daftar chat, percakapan, panel info/cari, tab Status/Saluran/Komunitas/Panggilan, Pengaturan |
 | `media`, `avatar`, `emoji`, `richtext`, `icons`, `theme` | Lampiran, foto profil, pemilih emoji, format teks, ikon, tema |
+| `pemutar`, `penampil` | Dekode suara/video/PDF dan keluaran suara; penampil foto/video/dokumen layar penuh |
 | `pengaturan`, `notifikasi`, `paths`, `titlebar` | Pengaturan lokal, notifikasi Windows, lokasi data, bilah judul |
 
 ## Status pengujian
 
 - **Otomatis (CI, setiap push):** 200+ uji unit dan UI tanpa jendela di Windows, build rilis, pemeriksaan `.exe` bisa dimulai, serta uji pasang dan copot installer secara senyap.
 - **Manual:** penautan QR, sinkronisasi riwayat, mengirim/menerima pesan, foto profil, dan lampiran sudah dicoba pemilik repositori di Windows dengan akun sungguhan pada versi-versi sebelumnya.
-- **Belum teruji di dunia nyata:** fitur yang lebih baru (kirim berkas, notifikasi, Pengaturan, saluran, status, panel info, blokir, keluar grup, hapus/kosongkan chat, polling, tautan dengan nomor telepon, stiker bergerak) baru diuji lewat uji otomatis dan pratinjau tanpa akun sungguhan; laporkan bila ada yang tidak berjalan.
+- **Belum teruji di dunia nyata:** fitur yang lebih baru (kirim berkas, notifikasi, Pengaturan, saluran, status, panel info, blokir, keluar grup, hapus/kosongkan chat, polling, tautan dengan nomor telepon, stiker bergerak, pemutar video/suara, pratinjau dokumen). Dekode Opus, H.264, dan PDF diuji otomatis dengan berkas contoh di `tests/data`; keluaran suara ke speaker belum pernah didengar langsung baru diuji lewat uji otomatis dan pratinjau tanpa akun sungguhan; laporkan bila ada yang tidak berjalan.
 
 Lihat [CHANGELOG.md](CHANGELOG.md) untuk riwayat perubahan.
 
@@ -184,6 +192,9 @@ Lisensi kode **belum ditentukan** oleh pemilik repositori; sampai ada lisensi, k
 - [whatsapp-rust](https://crates.io/crates/whatsapp-rust) — pustaka protokol WhatsApp Web.
 - [egui / eframe](https://github.com/emilk/egui) — antarmuka.
 - [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) (Microsoft, MIT) — ikon; lihat `assets/ikon/LISENSI-FLUENT.txt`.
+- [Symphonia](https://github.com/pdeljanov/Symphonia) dan [symphonia-opus](https://crates.io/crates/symphonia-opus) (MPL-2.0) — dekode suara; [cpal](https://github.com/RustAudio/cpal) — keluaran suara.
+- [OpenH264](https://github.com/cisco/openh264) (Cisco, BSD-2) lewat [openh264-rs](https://github.com/ralfbiedert/openh264-rs), dan [mp4](https://crates.io/crates/mp4) — dekode video. OpenH264 dikompilasi dari sumber; lisensi paten H.264 dari Cisco hanya berlaku untuk biner resmi Cisco.
+- [hayro](https://github.com/LaurenzV/hayro) (MIT/Apache-2.0) — render PDF.
 - [ZapFast](https://github.com/crmne/zapfast) — rujukan fitur klien egui lain.
 
 WhatsApp adalah merek dagang WhatsApp LLC/Meta. RustWA tidak berafiliasi, didukung, atau disponsori oleh mereka; ikon dan nama aplikasi ini adalah desain sendiri.
