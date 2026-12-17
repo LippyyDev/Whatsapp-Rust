@@ -211,6 +211,12 @@ pub fn urai(teks: &str) -> Vec<Potongan> {
     out
 }
 
+/// Teks tanpa penanda format (`*`, `_`, `~`, `` ` ``), untuk pratinjau dan
+/// hasil pencarian.
+pub fn teks_polos(teks: &str) -> String {
+    urai(teks).into_iter().map(|p| p.teks).collect()
+}
+
 /// Tautan pada urutan karakter ke-`indeks` (hitungan karakter, bukan byte).
 pub fn tautan_pada(potongan: &[Potongan], indeks: usize) -> Option<&str> {
     let mut awal = 0;
@@ -227,6 +233,15 @@ pub fn tautan_pada(potongan: &[Potongan], indeks: usize) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn teks_polos_membuang_penanda() {
+        assert_eq!(
+            teks_polos("sudah *diperbaiki* ya _kok_"),
+            "sudah diperbaiki ya kok"
+        );
+        assert_eq!(teks_polos("2*3*4 snake_case"), "2*3*4 snake_case");
+    }
 
     fn polos(teks: &str) -> Vec<(String, Gaya, Option<String>)> {
         urai(teks)

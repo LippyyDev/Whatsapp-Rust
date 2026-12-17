@@ -88,6 +88,12 @@ pub struct AppState {
     pub mengetik: std::collections::HashMap<String, (String, u8, i64)>,
     /// Profil sendiri (setelah dimuat dari server).
     pub profil: Option<crate::pengaturan::ProfilSaya>,
+    /// JID akun sendiri (nomor dan LID).
+    pub saya: Vec<String>,
+    /// Info chat yang sudah dimuat (panel info).
+    pub info_chat: std::collections::HashMap<String, crate::model::InfoChat>,
+    /// Anggota grup yang diketahui (dari penyimpanan atau server).
+    pub anggota: std::collections::HashMap<String, Vec<crate::model::AnggotaGrup>>,
     /// Pengaturan privasi akun (setelah dimuat dari server).
     pub privasi: Vec<(
         crate::pengaturan::KategoriPrivasi,
@@ -118,6 +124,9 @@ impl AppState {
             pesan_saluran: std::collections::HashMap::new(),
             mengetik: std::collections::HashMap::new(),
             profil: None,
+            saya: Vec::new(),
+            info_chat: std::collections::HashMap::new(),
+            anggota: std::collections::HashMap::new(),
             privasi: Vec::new(),
         }
     }
@@ -336,6 +345,14 @@ impl AppState {
             }
             BackendEvent::PanggilanBerubah => self.bagian_berubah = true,
             BackendEvent::Profil(p) => self.profil = Some(p),
+            BackendEvent::Saya(ids) => self.saya = ids,
+            BackendEvent::InfoChat(info) => {
+                if info.chat_id.ends_with("@g.us") {
+                    self.anggota
+                        .insert(info.chat_id.clone(), info.anggota.clone());
+                }
+                self.info_chat.insert(info.chat_id.clone(), info);
+            }
             BackendEvent::Mengetik {
                 chat_id,
                 siapa,

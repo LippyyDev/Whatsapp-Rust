@@ -19,6 +19,8 @@ use rustwa::store::{NewMessage, SharedStore, Store};
 const BUDI: &str = "62811000111@s.whatsapp.net";
 const GRUP: &str = "120363000000000001@g.us";
 const RINA: &str = "6281298765432@s.whatsapp.net";
+/// Akun sendiri di data contoh.
+const SAYA: &str = "6289900000999@s.whatsapp.net";
 
 /// Gambar gradien buatan (PNG) sebagai pengganti foto sungguhan.
 fn gradien(l: u32, t: u32, a: [u8; 3], b: [u8; 3]) -> image::RgbaImage {
@@ -439,6 +441,8 @@ fn data_contoh() -> SharedStore {
     store.set_reaksi(RINA, "r5", RINA, "👍", sekarang).unwrap();
     store.set_reaksi(BUDI, "b5", "me", "❤️", sekarang).unwrap();
     store.set_reaksi(BUDI, "b5", BUDI, "❤️", sekarang).unwrap();
+    store.set_bintang(BUDI, "b2", true).unwrap();
+    store.set_bintang(BUDI, "b3", true).unwrap();
     // Contoh pengaturan chat: Budi disematkan, grup keluarga dibisukan,
     // satu chat diarsipkan.
     use rustwa::model::AksiChat;
@@ -491,10 +495,11 @@ fn main() -> eframe::Result {
     let opsi = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustWA (pratinjau)")
-            .with_inner_size(if layar == "media2" {
-                [1040.0, 1500.0]
-            } else {
-                [1040.0, 700.0]
+            .with_inner_size(match layar.as_str() {
+                "media2" => [1040.0, 1500.0],
+                "info" | "infogrup" | "cari" | "berbintang" => [1280.0, 760.0],
+                "infogrup2" => [1280.0, 1300.0],
+                _ => [1040.0, 700.0],
             }),
         ..Default::default()
     };
@@ -623,6 +628,57 @@ fn main() -> eframe::Result {
                                     },
                                 );
                             }
+                        }
+                        "info" | "berbintang" | "cari" => {
+                            use rustwa::panel_info::PanelKanan;
+                            app.apply_event(BackendEvent::Saya(vec![SAYA.into()]));
+                            app.open_chat_by_id(BUDI);
+                            app.apply_event(BackendEvent::InfoChat(rustwa::model::InfoChat {
+                                chat_id: BUDI.into(),
+                                info: Some("Hidup itu indah, jangan lupa ngopi ☕".into()),
+                                diblokir: Some(false),
+                                ..Default::default()
+                            }));
+                            match other {
+                                "info" => app.buka_panel(PanelKanan::Info {
+                                    media: Vec::new(),
+                                    media_total: 0,
+                                    bintang: 0,
+                                }),
+                                "berbintang" => app.buka_panel(PanelKanan::Berbintang(Vec::new())),
+                                _ => app.cari_di_chat("jam"),
+                            }
+                        }
+                        "infogrup" | "infogrup2" => {
+                            use rustwa::model::{AnggotaGrup, PeranAnggota};
+                            use rustwa::panel_info::PanelKanan;
+                            app.apply_event(BackendEvent::Saya(vec![SAYA.into()]));
+                            let a = |jid: &str, peran| AnggotaGrup {
+                                jid: jid.into(),
+                                peran,
+                            };
+                            app.apply_event(BackendEvent::InfoChat(rustwa::model::InfoChat {
+                                chat_id: GRUP.into(),
+                                deskripsi: Some(
+                                    "Koordinasi proyek kantor. Mohon gunakan grup ini untuk urusan pekerjaan saja 🙏".into(),
+                                ),
+                                anggota: vec![
+                                    a("62822000222@s.whatsapp.net", PeranAnggota::Pembuat),
+                                    a("6281398765432@s.whatsapp.net", PeranAnggota::Anggota),
+                                    a(SAYA, PeranAnggota::Admin),
+                                    a(BUDI, PeranAnggota::Anggota),
+                                    a("6285700001111@s.whatsapp.net", PeranAnggota::Anggota),
+                                ],
+                                dibuat: Some(chrono::Utc::now().timestamp() - 86400 * 40),
+                                pembuat: Some("62822000222@s.whatsapp.net".into()),
+                                ..Default::default()
+                            }));
+                            app.open_chat_by_id(GRUP);
+                            app.buka_panel(PanelKanan::Info {
+                                media: Vec::new(),
+                                media_total: 0,
+                                bintang: 0,
+                            });
                         }
                         "logout" => {
                             app.open_chat_by_id(BUDI);

@@ -397,6 +397,7 @@ pub fn panel(
                         for (k, arti) in [
                             ("Ctrl+N", "Chat baru"),
                             ("Ctrl+F", "Cari chat"),
+                            ("Ctrl+Shift+F", "Cari di dalam chat"),
                             ("Ctrl+Tab / Ctrl+Shift+Tab", "Chat berikut / sebelumnya"),
                             ("Ctrl+E", "Arsipkan chat"),
                             ("Ctrl+Shift+M", "Bisukan / bunyikan chat"),

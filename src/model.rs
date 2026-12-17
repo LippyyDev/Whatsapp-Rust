@@ -356,6 +356,105 @@ pub struct PesanSaluran {
     pub proto: Option<Vec<u8>>,
 }
 
+/// Peran seseorang di grup. Urutan dipakai untuk mengurutkan daftar anggota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum PeranAnggota {
+    #[default]
+    Anggota = 0,
+    Admin = 1,
+    Pembuat = 2,
+}
+
+impl PeranAnggota {
+    pub fn from_code(c: i64) -> Self {
+        match c {
+            1 => Self::Admin,
+            2 => Self::Pembuat,
+            _ => Self::Anggota,
+        }
+    }
+
+    pub fn admin(self) -> bool {
+        self != Self::Anggota
+    }
+}
+
+/// Satu anggota grup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnggotaGrup {
+    pub jid: String,
+    pub peran: PeranAnggota,
+}
+
+/// Info sebuah chat untuk panel "Info kontak" / "Info grup".
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InfoChat {
+    pub chat_id: String,
+    /// Info (about) kontak.
+    pub info: Option<String>,
+    /// Akun bisnis.
+    pub bisnis: bool,
+    /// Kontak diblokir (`None`: belum diketahui).
+    pub diblokir: Option<bool>,
+    /// Deskripsi grup.
+    pub deskripsi: Option<String>,
+    /// Anggota grup (kosong untuk chat pribadi).
+    pub anggota: Vec<AnggotaGrup>,
+    /// Waktu grup dibuat (detik Unix) dan pembuatnya.
+    pub dibuat: Option<i64>,
+    pub pembuat: Option<String>,
+    /// Hanya admin yang boleh mengirim pesan.
+    pub hanya_admin: bool,
+}
+
+/// Urutkan anggota seperti WhatsApp: diri sendiri dulu, lalu admin, lalu
+/// sisanya menurut nama.
+pub fn urutkan_anggota(anggota: &mut [AnggotaGrup], saya: &[String], names: &NameBook) {
+    let kunci = |a: &AnggotaGrup| {
+        let nomor = names.nomor_jid(&a.jid).unwrap_or(&a.jid);
+        let sendiri = saya.iter().any(|s| s == &a.jid || s == nomor);
+        let nama = names
+            .get(&a.jid)
+            .map(|n| n.to_lowercase())
+            .unwrap_or_else(|| format!("~{}", jid_user(nomor)));
+        (!sendiri, !a.peran.admin(), nama)
+    };
+    anggota.sort_by_cached_key(kunci);
+}
+
+/// Subjudul header grup seperti WhatsApp: nama anggota dipisah koma
+/// ("Andi, Sari, +62 812-…, Anda"). Anggota tanpa nama memakai nomornya.
+pub fn ringkasan_anggota(
+    anggota: &[AnggotaGrup],
+    saya: &[String],
+    names: &NameBook,
+    batas: usize,
+) -> String {
+    let mut nama: Vec<String> = Vec::new();
+    let mut ada_saya = false;
+    for a in anggota {
+        let nomor = names.nomor_jid(&a.jid).unwrap_or(&a.jid);
+        if saya.iter().any(|s| s == &a.jid || s == nomor) {
+            ada_saya = true;
+            continue;
+        }
+        let tampil = match names.get(&a.jid) {
+            Some(n) if !nama_tersamar(n) => n.to_owned(),
+            _ => match nomor_tampil(&a.jid, names) {
+                Some(n) if n != NOMOR_TIDAK_DIKETAHUI => n,
+                _ => continue,
+            },
+        };
+        nama.push(tampil);
+    }
+    nama.sort_by_key(|n| (n.starts_with('+'), n.to_lowercase()));
+    nama.truncate(batas);
+    if ada_saya {
+        nama.push("Anda".to_owned());
+    }
+    nama.join(", ")
+}
+
 /// Teks pengganti untuk pesan yang dihapus.
 pub const TEKS_DIHAPUS_MASUK: &str = "Pesan ini telah dihapus";
 pub const TEKS_DIHAPUS_SAYA: &str = "Anda menghapus pesan ini";

@@ -11,9 +11,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    AksiChat, CatatanPanggilan, ChatId, ChatKind, ChatMessage, ChatSummary, InfoMedia, JenisMedia,
-    MessageStatus, NameBook, NameSource, PengaturanChat, Quote, SENDER_SAYA, StatusPanggilan,
-    should_replace_name,
+    AksiChat, AnggotaGrup, CatatanPanggilan, ChatId, ChatKind, ChatMessage, ChatSummary, InfoMedia,
+    JenisMedia, MessageStatus, NameBook, NameSource, PengaturanChat, PeranAnggota, Quote,
+    SENDER_SAYA, StatusPanggilan, should_replace_name,
 };
 
 const FLAG_DITERUSKAN: i64 = 1;
@@ -28,7 +28,7 @@ fn flags_dari(m: &ChatMessage) -> i64 {
         | (if m.starred { FLAG_BINTANG } else { 0 })
 }
 
-const VERSI_SKEMA: i64 = 7;
+const VERSI_SKEMA: i64 = 8;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -227,6 +227,35 @@ impl Store {
                      komunitas INTEGER NOT NULL DEFAULT 0
                  );
                  PRAGMA user_version = 7;
+                 COMMIT;",
+            )?;
+        }
+        if versi < 8 {
+            // v8: anggota grup, rahasia polling, dan suara polling.
+            conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE IF NOT EXISTS anggota(
+                     group_id TEXT NOT NULL,
+                     jid TEXT NOT NULL,
+                     peran INTEGER NOT NULL,
+                     PRIMARY KEY(group_id, jid)
+                 );
+                 CREATE TABLE IF NOT EXISTS polling(
+                     chat_id TEXT NOT NULL,
+                     msg_id TEXT NOT NULL,
+                     creator TEXT NOT NULL,
+                     secret BLOB NOT NULL,
+                     PRIMARY KEY(chat_id, msg_id)
+                 );
+                 CREATE TABLE IF NOT EXISTS suara(
+                     chat_id TEXT NOT NULL,
+                     poll_id TEXT NOT NULL,
+                     voter TEXT NOT NULL,
+                     pilihan TEXT NOT NULL,
+                     ts INTEGER NOT NULL,
+                     PRIMARY KEY(chat_id, poll_id, voter)
+                 );
+                 PRAGMA user_version = 8;
                  COMMIT;",
             )?;
         }
@@ -506,55 +535,20 @@ impl Store {
 
     /// `limit` pesan terakhir sebuah chat, urut dari yang terlama.
     pub fn load_messages(&self, chat_id: &str, limit: usize) -> StoreResult<Vec<ChatMessage>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT msg_id, sender, sender_name, from_me, body, ts, status,
-                    quote_sender, quote_text, flags,
-                    media_kind, media_thumb, media_w, media_h, media_secs, media_name,
-                    media_size, media_detail, media_anim
-             FROM messages WHERE chat_id = ?1
-             ORDER BY ts DESC, rowid DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![chat_id, limit as i64], |r| {
-            Ok(ChatMessage {
-                id: r.get(0)?,
-                chat_id: chat_id.to_owned(),
-                sender: r.get(1)?,
-                sender_name: r.get(2)?,
-                from_me: r.get(3)?,
-                text: r.get(4)?,
-                timestamp: r.get(5)?,
-                status: MessageStatus::from_code(r.get(6)?),
-                quote: match (
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                ) {
-                    (Some(sender), Some(text)) => Some(Quote { sender, text }),
-                    _ => None,
-                },
-                forwarded: r.get::<_, i64>(9)? & FLAG_DITERUSKAN != 0,
-                starred: r.get::<_, i64>(9)? & FLAG_BINTANG != 0,
-                edited: r.get::<_, i64>(9)? & FLAG_DIEDIT != 0,
-                deleted: r.get::<_, i64>(9)? & FLAG_DIHAPUS != 0,
-                media: match r.get::<_, Option<i64>>(10)?.and_then(JenisMedia::from_code) {
-                    Some(jenis) => Some(Box::new(InfoMedia {
-                        jenis,
-                        thumb: r.get(11)?,
-                        lebar: r.get(12)?,
-                        tinggi: r.get(13)?,
-                        detik: r.get(14)?,
-                        nama: r.get(15)?,
-                        ukuran: r.get::<_, i64>(16)?.max(0) as u64,
-                        detail: r.get(17)?,
-                        animasi: r.get(18)?,
-                    })),
-                    None => None,
-                },
-                reaksi: Vec::new(),
-            })
-        })?;
+        let sql = format!(
+            "SELECT {KOLOM_PESAN} FROM messages WHERE chat_id = ?1
+             ORDER BY ts DESC, rowid DESC LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![chat_id, limit as i64], baris_pesan)?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
         out.reverse();
         drop(stmt);
+        self.lampirkan_reaksi(chat_id, &mut out)?;
+        Ok(out)
+    }
+
+    fn lampirkan_reaksi(&self, chat_id: &str, pesan: &mut [ChatMessage]) -> StoreResult<()> {
         let mut stmt = self.conn.prepare(
             "SELECT msg_id, emoji, reactor FROM reactions WHERE chat_id = ?1 ORDER BY ts",
         )?;
@@ -570,12 +564,167 @@ impl Store {
             let (msg_id, emoji, reactor) = baris?;
             reaksi.entry(msg_id).or_default().push((emoji, reactor));
         }
-        for m in &mut out {
+        for m in pesan {
             if let Some(r) = reaksi.remove(&m.id) {
                 m.reaksi = r;
             }
         }
-        Ok(out)
+        Ok(())
+    }
+
+    /// Pesan di sebuah chat yang teks, keterangan, atau nama berkasnya memuat
+    /// `kata` (tanpa membedakan huruf besar/kecil), terbaru dulu.
+    pub fn cari_pesan(
+        &self,
+        chat_id: &str,
+        kata: &str,
+        batas: usize,
+    ) -> StoreResult<Vec<ChatMessage>> {
+        let kata = kata.trim();
+        if kata.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pola = format!("%{}%", escape_like(kata));
+        let sql = format!(
+            "SELECT {KOLOM_PESAN} FROM messages
+             WHERE chat_id = ?1 AND (flags & ?2) = 0
+               AND (body LIKE ?3 ESCAPE '\\' OR media_name LIKE ?3 ESCAPE '\\')
+             ORDER BY ts DESC, rowid DESC LIMIT ?4"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![chat_id, FLAG_DIHAPUS, pola, batas as i64],
+            baris_pesan,
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Pesan berbintang di sebuah chat (atau semua chat), terbaru dulu.
+    pub fn pesan_berbintang(&self, chat_id: Option<&str>) -> StoreResult<Vec<ChatMessage>> {
+        let sql = format!(
+            "SELECT {KOLOM_PESAN} FROM messages
+             WHERE (flags & ?1) <> 0 AND (flags & ?2) = 0 AND (?3 IS NULL OR chat_id = ?3)
+             ORDER BY ts DESC, rowid DESC LIMIT 500"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![FLAG_BINTANG, FLAG_DIHAPUS, chat_id], baris_pesan)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Lampiran foto, video, dan dokumen di sebuah chat (terbaru dulu, paling
+    /// banyak `batas`), beserta jumlah seluruhnya.
+    pub fn pesan_media(
+        &self,
+        chat_id: &str,
+        batas: usize,
+    ) -> StoreResult<(Vec<ChatMessage>, usize)> {
+        let jenis = format!(
+            "({}, {}, {})",
+            JenisMedia::Gambar.code(),
+            JenisMedia::Video.code(),
+            JenisMedia::Dokumen.code()
+        );
+        let total: i64 = self.conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = ?1 AND (flags & ?2) = 0
+                 AND media_kind IN {jenis}"
+            ),
+            params![chat_id, FLAG_DIHAPUS],
+            |r| r.get(0),
+        )?;
+        let sql = format!(
+            "SELECT {KOLOM_PESAN} FROM messages
+             WHERE chat_id = ?1 AND (flags & ?2) = 0 AND media_kind IN {jenis}
+             ORDER BY ts DESC, rowid DESC LIMIT ?3"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![chat_id, FLAG_DIHAPUS, batas as i64], baris_pesan)?;
+        Ok((rows.collect::<Result<Vec<_>, _>>()?, total.max(0) as usize))
+    }
+
+    /// Jumlah pesan sebuah chat yang sama atau lebih baru dari `ts`: berapa
+    /// pesan yang perlu dimuat supaya pesan pada waktu itu ikut tampil.
+    pub fn jumlah_sejak(&self, chat_id: &str, ts: i64) -> StoreResult<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE chat_id = ?1 AND ts >= ?2",
+            params![chat_id, ts],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as usize)
+    }
+
+    /// Mengosongkan chat: pesan (sampai `sampai_ts` bila ada) dan reaksinya
+    /// dihapus, chatnya tetap di daftar. Pesan berbintang disimpan bila
+    /// `simpan_bintang`. Hasilnya jumlah pesan yang dihapus.
+    pub fn kosongkan_chat(
+        &mut self,
+        chat_id: &str,
+        sampai_ts: Option<i64>,
+        simpan_bintang: bool,
+    ) -> StoreResult<usize> {
+        let tx = self.conn.transaction()?;
+        let bintang = if simpan_bintang { FLAG_BINTANG } else { 0 };
+        tx.execute(
+            "DELETE FROM reactions WHERE chat_id = ?1 AND msg_id IN (
+                 SELECT msg_id FROM messages WHERE chat_id = ?1
+                 AND (?2 IS NULL OR ts <= ?2) AND (flags & ?3) = 0)",
+            params![chat_id, sampai_ts, bintang],
+        )?;
+        let n = tx.execute(
+            "DELETE FROM messages WHERE chat_id = ?1 AND (?2 IS NULL OR ts <= ?2)
+             AND (flags & ?3) = 0",
+            params![chat_id, sampai_ts, bintang],
+        )?;
+        refresh_preview(&tx, chat_id)?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Menghapus chat beserta pesannya (sampai `sampai_ts` bila ada). Bila
+    /// tidak ada pesan tersisa, chat hilang dari daftar. `true` bila berubah.
+    pub fn hapus_chat(&mut self, chat_id: &str, sampai_ts: Option<i64>) -> StoreResult<bool> {
+        let n = self.kosongkan_chat(chat_id, sampai_ts, false)?;
+        let sisa: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE chat_id = ?1",
+            params![chat_id],
+            |r| r.get(0),
+        )?;
+        let mut berubah = n > 0;
+        if sisa == 0 {
+            berubah |= self
+                .conn
+                .execute("DELETE FROM chats WHERE id = ?1", params![chat_id])?
+                > 0;
+        }
+        Ok(berubah)
+    }
+
+    /// Mengganti daftar anggota sebuah grup.
+    pub fn set_anggota(&mut self, group_id: &str, anggota: &[AnggotaGrup]) -> StoreResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM anggota WHERE group_id = ?1", params![group_id])?;
+        for a in anggota {
+            tx.execute(
+                "INSERT OR REPLACE INTO anggota(group_id, jid, peran) VALUES (?1, ?2, ?3)",
+                params![group_id, a.jid, a.peran as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Anggota sebuah grup yang terakhir diketahui.
+    pub fn anggota(&self, group_id: &str) -> StoreResult<Vec<AnggotaGrup>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT jid, peran FROM anggota WHERE group_id = ?1")?;
+        let rows = stmt.query_map(params![group_id], |r| {
+            Ok(AnggotaGrup {
+                jid: r.get(0)?,
+                peran: PeranAnggota::from_code(r.get(1)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Menyimpan reaksi seseorang pada sebuah pesan; emoji kosong berarti
@@ -1012,7 +1161,8 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
             "DELETE FROM messages; DELETE FROM chats; DELETE FROM names; DELETE FROM aliases;
-             DELETE FROM reactions; DELETE FROM panggilan; DELETE FROM hierarki;",
+             DELETE FROM reactions; DELETE FROM panggilan; DELETE FROM hierarki;
+             DELETE FROM anggota; DELETE FROM polling; DELETE FROM suara;",
         )?;
         tx.commit()?;
         self.conn.execute_batch("VACUUM;")?;
@@ -1022,6 +1172,64 @@ impl Store {
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         Ok(())
     }
+}
+
+/// Kolom pesan yang dibaca [`baris_pesan`], dalam urutan itu.
+const KOLOM_PESAN: &str = "msg_id, sender, sender_name, from_me, body, ts, status,
+    quote_sender, quote_text, flags,
+    media_kind, media_thumb, media_w, media_h, media_secs, media_name,
+    media_size, media_detail, media_anim, chat_id";
+
+fn baris_pesan(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
+    let flags: i64 = r.get(9)?;
+    Ok(ChatMessage {
+        id: r.get(0)?,
+        chat_id: r.get(19)?,
+        sender: r.get(1)?,
+        sender_name: r.get(2)?,
+        from_me: r.get(3)?,
+        text: r.get(4)?,
+        timestamp: r.get(5)?,
+        status: MessageStatus::from_code(r.get(6)?),
+        quote: match (
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+        ) {
+            (Some(sender), Some(text)) => Some(Quote { sender, text }),
+            _ => None,
+        },
+        forwarded: flags & FLAG_DITERUSKAN != 0,
+        starred: flags & FLAG_BINTANG != 0,
+        edited: flags & FLAG_DIEDIT != 0,
+        deleted: flags & FLAG_DIHAPUS != 0,
+        media: match r.get::<_, Option<i64>>(10)?.and_then(JenisMedia::from_code) {
+            Some(jenis) => Some(Box::new(InfoMedia {
+                jenis,
+                thumb: r.get(11)?,
+                lebar: r.get(12)?,
+                tinggi: r.get(13)?,
+                detik: r.get(14)?,
+                nama: r.get(15)?,
+                ukuran: r.get::<_, i64>(16)?.max(0) as u64,
+                detail: r.get(17)?,
+                animasi: r.get(18)?,
+            })),
+            None => None,
+        },
+        reaksi: Vec::new(),
+    })
+}
+
+/// Meloloskan `%`, `_`, dan `\` untuk pola `LIKE ... ESCAPE '\'`.
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Menghitung ulang pratinjau chat dari pesan terakhirnya (setelah pesan
@@ -1097,6 +1305,114 @@ mod tests {
 
     const BUDI: &str = "62811@s.whatsapp.net";
     const GRUP: &str = "1203@g.us";
+
+    #[test]
+    fn cari_pesan_tanpa_beda_huruf_dan_meloloskan_wildcard() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "Rapat jam 9", false))
+            .unwrap();
+        s.insert_message(&pesan(BUDI, "b", 20, "diskon 50% hari ini", true))
+            .unwrap();
+        s.insert_message(&pesan(BUDI, "c", 30, "rapat dipindah", false))
+            .unwrap();
+        s.insert_message(&pesan(GRUP, "d", 40, "rapat grup", false))
+            .unwrap();
+        let hasil = s.cari_pesan(BUDI, "RAPAT", 10).unwrap();
+        let id: Vec<_> = hasil.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(id, ["c", "a"], "terbaru dulu, hanya chat itu");
+        assert_eq!(hasil[0].chat_id, BUDI);
+        let persen = s.cari_pesan(BUDI, "50%", 10).unwrap();
+        assert_eq!(persen.len(), 1);
+        assert!(s.cari_pesan(BUDI, "%", 10).unwrap().len() == 1);
+        assert!(s.cari_pesan(BUDI, "  ", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn berbintang_media_dan_jumlah_sejak() {
+        let mut s = Store::open_in_memory().unwrap();
+        for i in 0..5 {
+            let mut p = pesan(BUDI, &format!("m{i}"), i * 10, &format!("t{i}"), false);
+            if i % 2 == 0 {
+                p.message.media = Some(Box::new(InfoMedia {
+                    jenis: if i == 4 {
+                        JenisMedia::Stiker
+                    } else {
+                        JenisMedia::Gambar
+                    },
+                    ..Default::default()
+                }));
+            }
+            s.insert_message(&p).unwrap();
+        }
+        assert!(s.set_bintang(BUDI, "m1", true).unwrap());
+        assert!(s.set_bintang(BUDI, "m3", true).unwrap());
+        let bintang = s.pesan_berbintang(Some(BUDI)).unwrap();
+        let id: Vec<_> = bintang.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(id, ["m3", "m1"]);
+        assert!(s.pesan_berbintang(Some(GRUP)).unwrap().is_empty());
+        assert_eq!(s.pesan_berbintang(None).unwrap().len(), 2);
+        let (media, total) = s.pesan_media(BUDI, 1).unwrap();
+        assert_eq!(total, 2, "stiker tidak dihitung");
+        assert_eq!(media[0].id, "m2");
+        assert_eq!(s.jumlah_sejak(BUDI, 20).unwrap(), 3);
+    }
+
+    #[test]
+    fn kosongkan_dan_hapus_chat() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.insert_message(&pesan(BUDI, "a", 10, "satu", false))
+            .unwrap();
+        s.insert_message(&pesan(BUDI, "b", 20, "dua", false))
+            .unwrap();
+        s.insert_message(&pesan(BUDI, "c", 30, "tiga", true))
+            .unwrap();
+        s.set_bintang(BUDI, "a", true).unwrap();
+        s.set_reaksi(BUDI, "b", "x@s.whatsapp.net", "👍", 21)
+            .unwrap();
+        // Sampai ts 20, pesan berbintang disimpan.
+        assert_eq!(s.kosongkan_chat(BUDI, Some(20), true).unwrap(), 1);
+        let sisa: Vec<_> = s
+            .load_messages(BUDI, 10)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(sisa, ["a", "c"]);
+        assert_eq!(s.load_chats().unwrap()[0].preview, "tiga");
+        // Kosongkan semuanya: chat tetap ada, pratinjau kosong.
+        assert_eq!(s.kosongkan_chat(BUDI, None, false).unwrap(), 2);
+        let chats = s.load_chats().unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].preview, "");
+        // Hapus chat: hilang dari daftar.
+        assert!(s.hapus_chat(BUDI, None).unwrap());
+        assert!(s.load_chats().unwrap().is_empty());
+    }
+
+    #[test]
+    fn anggota_grup_diganti_seluruhnya() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = |jid: &str, peran| AnggotaGrup {
+            jid: jid.into(),
+            peran,
+        };
+        s.set_anggota(
+            GRUP,
+            &[
+                a("1@lid", PeranAnggota::Admin),
+                a("2@lid", PeranAnggota::Anggota),
+            ],
+        )
+        .unwrap();
+        s.set_anggota(GRUP, &[a("3@lid", PeranAnggota::Pembuat)])
+            .unwrap();
+        assert_eq!(
+            s.anggota(GRUP).unwrap(),
+            [a("3@lid", PeranAnggota::Pembuat)]
+        );
+        s.clear_all().unwrap();
+        assert!(s.anggota(GRUP).unwrap().is_empty());
+    }
 
     #[test]
     fn menyimpan_dan_memuat_pesan_berurutan() {

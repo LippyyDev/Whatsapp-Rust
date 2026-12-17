@@ -27,6 +27,7 @@ use crate::ikon_fluent as ikon;
 use crate::layar_pengaturan::{self, AksiPengaturan, BagianPengaturan};
 use crate::media::{HasilMedia, KunciMedia, MediaSlot, MediaView};
 use crate::model::{AksiChat, Balasan, ChatKind, ChatMessage, ChatSummary};
+use crate::panel_info::{self, AksiPanel, PanelKanan};
 use crate::qr::{QrModules, ZONA_TENANG};
 use crate::state::{AppState, ChatFilter, Effect, Phase};
 use crate::store::{SharedStore, lock_store};
@@ -38,6 +39,12 @@ pub const IKON_UKURAN: u32 = 128;
 
 /// Jumlah pesan terakhir yang dimuat saat membuka chat.
 pub const BATAS_PESAN: usize = 500;
+
+/// Paling banyak hasil pencarian di dalam chat.
+pub const BATAS_HASIL_CARI: usize = 200;
+
+/// Lama sorotan pesan setelah melompat ke sana.
+const LAMA_SOROT: Duration = Duration::from_millis(1600);
 
 /// Fungsi penggambar ikon vektor dari [`crate::icons`].
 type GambarIkon = fn(&egui::Painter, Pos2, f32, Color32);
@@ -117,6 +124,38 @@ pub struct RustWaApp {
     pilih_berkas: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
     /// Dialog kirim berkas.
     dialog_kirim: Option<DialogKirim>,
+    /// Panel di kanan percakapan (info, cari, berbintang, media).
+    panel_kanan: Option<PanelKanan>,
+    /// Pesan yang harus digulir ke tengah pada frame berikutnya.
+    lompat_ke: Option<String>,
+    /// Pesan yang sedang disorot dan sejak kapan.
+    sorot: Option<(String, Instant)>,
+    /// Dialog konfirmasi aksi chat yang sedang terbuka.
+    konfirmasi: Option<Konfirmasi>,
+    /// Chat yang infonya sudah diminta ke server pada sesi ini.
+    info_diminta: HashSet<String>,
+}
+
+/// Aksi chat yang perlu dikonfirmasi dulu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Konfirmasi {
+    Kosongkan {
+        chat_id: String,
+        judul: String,
+    },
+    Hapus {
+        chat_id: String,
+        judul: String,
+    },
+    Blokir {
+        jid: String,
+        judul: String,
+        ya: bool,
+    },
+    KeluarGrup {
+        chat_id: String,
+        judul: String,
+    },
 }
 
 /// Isi dialog kirim berkas.
@@ -190,6 +229,11 @@ impl RustWaApp {
             profil_isian: None,
             ukuran_media: None,
             pilih_foto_profil: None,
+            panel_kanan: None,
+            lompat_ke: None,
+            sorot: None,
+            konfirmasi: None,
+            info_diminta: HashSet::new(),
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -284,6 +328,255 @@ impl RustWaApp {
                 self.state
                     .apply(BackendEvent::Notice(format!("Gagal memuat riwayat: {e}")));
             }
+        }
+        self.segarkan_panel();
+    }
+
+    /// Memuat ulang data panel kanan (media, berbintang, hasil cari) dari
+    /// penyimpanan untuk chat yang terbuka.
+    fn segarkan_panel(&mut self) {
+        let Some(open) = &self.state.open else {
+            self.panel_kanan = None;
+            return;
+        };
+        let id = open.id.clone();
+        let store = lock_store(&self.store);
+        match &mut self.panel_kanan {
+            None => {}
+            Some(PanelKanan::Info {
+                media,
+                media_total,
+                bintang,
+            }) => {
+                if let Ok((m, total)) = store.pesan_media(&id, 3) {
+                    *media = m;
+                    *media_total = total;
+                }
+                *bintang = store
+                    .pesan_berbintang(Some(&id))
+                    .map(|b| b.len())
+                    .unwrap_or(0);
+            }
+            Some(PanelKanan::Berbintang(daftar)) => {
+                *daftar = store.pesan_berbintang(Some(&id)).unwrap_or_default();
+            }
+            Some(PanelKanan::Media(daftar)) => {
+                *daftar = store.pesan_media(&id, 300).map(|r| r.0).unwrap_or_default();
+            }
+            Some(PanelKanan::Cari { dicari, hasil, .. }) => {
+                *hasil = store
+                    .cari_pesan(&id, dicari, BATAS_HASIL_CARI)
+                    .unwrap_or_default();
+            }
+        }
+    }
+
+    /// Membuka panel kanan (atau berganti isi) lalu memuat datanya.
+    pub fn buka_panel(&mut self, panel: PanelKanan) {
+        if self.state.open.is_none() {
+            return;
+        }
+        if matches!(panel, PanelKanan::Info { .. }) {
+            self.minta_info_chat(true);
+        }
+        self.panel_kanan = Some(panel);
+        self.segarkan_panel();
+    }
+
+    /// Membuka pencarian di chat yang terbuka dengan kata ini (pratinjau dan uji).
+    pub fn cari_di_chat(&mut self, kata: &str) {
+        self.buka_panel(PanelKanan::cari());
+        if let Some(PanelKanan::Cari { kata: k, .. }) = &mut self.panel_kanan {
+            *k = kata.to_owned();
+        }
+        self.jalankan_aksi_panel(AksiPanel::Cari(kata.to_owned()));
+    }
+
+    /// Minta info chat yang terbuka ke server (sekali per sesi, kecuali `lagi`).
+    fn minta_info_chat(&mut self, lagi: bool) {
+        let Some(open) = &self.state.open else {
+            return;
+        };
+        let id = open.id.clone();
+        if !self.state.can_send() || (!lagi && self.info_diminta.contains(&id)) {
+            return;
+        }
+        self.info_diminta.insert(id.clone());
+        self.command(Command::MuatInfoChat { chat_id: id });
+    }
+
+    /// Menggulir percakapan ke sebuah pesan dan menyorotnya. Pesan yang lebih
+    /// tua dari yang sedang dimuat ikut dimuat dulu.
+    pub fn lompat_ke_pesan(&mut self, msg: &ChatMessage) {
+        let Some(open) = &self.state.open else {
+            return;
+        };
+        if open.id != msg.chat_id {
+            return;
+        }
+        if !open.messages.iter().any(|m| m.id == msg.id) {
+            let store = lock_store(&self.store);
+            let perlu = store.jumlah_sejak(&msg.chat_id, msg.timestamp).unwrap_or(0) + 20;
+            if let Ok(pesan) = store.load_messages(&msg.chat_id, perlu.max(BATAS_PESAN))
+                && let Some(open) = &mut self.state.open
+            {
+                open.messages = pesan;
+            }
+        }
+        self.lompat_ke = Some(msg.id.clone());
+        self.sorot = Some((msg.id.clone(), Instant::now()));
+        self.jump_to_bottom = false;
+    }
+
+    fn jalankan_aksi_panel(&mut self, aksi: AksiPanel) {
+        let Some(open) = &self.state.open else {
+            return;
+        };
+        let chat_id = open.id.clone();
+        let judul = self.state.title_of(&open.id, open.kind);
+        match aksi {
+            AksiPanel::Tutup => self.panel_kanan = None,
+            AksiPanel::KeInfo => self.buka_panel(PanelKanan::Info {
+                media: Vec::new(),
+                media_total: 0,
+                bintang: 0,
+            }),
+            AksiPanel::KeBerbintang => self.buka_panel(PanelKanan::Berbintang(Vec::new())),
+            AksiPanel::KeMedia => self.buka_panel(PanelKanan::Media(Vec::new())),
+            AksiPanel::LompatKe(m) => self.lompat_ke_pesan(&m),
+            AksiPanel::Bisukan(ya) => self.command(Command::AturChat {
+                chat_id,
+                aksi: AksiChat::Bisukan(ya.then_some(-1)),
+            }),
+            AksiPanel::Blokir(ya) => {
+                self.konfirmasi = Some(Konfirmasi::Blokir {
+                    jid: chat_id,
+                    judul,
+                    ya,
+                })
+            }
+            AksiPanel::KeluarGrup => {
+                self.konfirmasi = Some(Konfirmasi::KeluarGrup { chat_id, judul })
+            }
+            AksiPanel::Kosongkan => {
+                self.konfirmasi = Some(Konfirmasi::Kosongkan { chat_id, judul })
+            }
+            AksiPanel::Hapus => self.konfirmasi = Some(Konfirmasi::Hapus { chat_id, judul }),
+            AksiPanel::ChatPribadi(jid) => self.buka_chat_dengan(&jid),
+            AksiPanel::Cari(kata) => {
+                let hasil = lock_store(&self.store)
+                    .cari_pesan(&chat_id, &kata, BATAS_HASIL_CARI)
+                    .unwrap_or_default();
+                if let Some(PanelKanan::Cari {
+                    dicari, hasil: h, ..
+                }) = &mut self.panel_kanan
+                {
+                    *dicari = kata;
+                    *h = hasil;
+                }
+            }
+        }
+    }
+
+    /// Dialog konfirmasi kosongkan/hapus chat, blokir, keluar grup.
+    fn dialog_konfirmasi_ui(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(k) = self.konfirmasi.clone() else {
+            return;
+        };
+        let (judul, ket, tombol) = match &k {
+            Konfirmasi::Kosongkan { judul, .. } => (
+                format!("Kosongkan chat {judul}?"),
+                "Semua pesan di chat ini akan dihapus dari RustWA dan perangkat Anda yang lain. \
+                 Pesan berbintang tetap disimpan."
+                    .to_owned(),
+                "Kosongkan chat",
+            ),
+            Konfirmasi::Hapus { judul, .. } => (
+                format!("Hapus chat {judul}?"),
+                "Chat dan semua pesannya akan dihapus dari RustWA dan perangkat Anda yang lain."
+                    .to_owned(),
+                "Hapus chat",
+            ),
+            Konfirmasi::Blokir {
+                judul, ya: true, ..
+            } => (
+                format!("Blokir {judul}?"),
+                "Kontak yang diblokir tidak bisa menelepon atau mengirim pesan kepada Anda. \
+                 Mereka tidak diberi tahu."
+                    .to_owned(),
+                "Blokir",
+            ),
+            Konfirmasi::Blokir {
+                judul, ya: false, ..
+            } => (
+                format!("Buka blokir {judul}?"),
+                "Kontak ini akan bisa menelepon dan mengirim pesan kepada Anda lagi.".to_owned(),
+                "Buka blokir",
+            ),
+            Konfirmasi::KeluarGrup { judul, .. } => (
+                format!("Keluar dari grup {judul}?"),
+                "Anda tidak akan menerima pesan dari grup ini lagi. Riwayat chat tetap tersimpan."
+                    .to_owned(),
+                "Keluar grup",
+            ),
+        };
+        let mut pilihan: Option<bool> = None;
+        egui::Modal::new(egui::Id::unique("dialog-konfirmasi")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(
+                RichText::new(judul)
+                    .font(theme::font_semibold(17.0))
+                    .color(pal.text),
+            );
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(RichText::new(ket).size(14.0).color(pal.text_secondary)).wrap(),
+            );
+            ui.add_space(18.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let tombol = egui::Button::new(RichText::new(tombol).color(Color32::WHITE))
+                    .fill(pal.danger)
+                    .corner_radius(18)
+                    .min_size(vec2(0.0, 34.0));
+                if ui.add(tombol).clicked() {
+                    pilihan = Some(true);
+                }
+                if ui
+                    .add(
+                        egui::Button::new("Batal")
+                            .corner_radius(18)
+                            .min_size(vec2(0.0, 34.0)),
+                    )
+                    .clicked()
+                {
+                    pilihan = Some(false);
+                }
+            });
+        });
+        if ui_escape(ctx) {
+            pilihan = Some(false);
+        }
+        let Some(ya) = pilihan else {
+            return;
+        };
+        self.konfirmasi = None;
+        if !ya {
+            return;
+        }
+        match k {
+            Konfirmasi::Kosongkan { chat_id, .. } => self.command(Command::KosongkanChat {
+                chat_id,
+                simpan_bintang: true,
+            }),
+            Konfirmasi::Hapus { chat_id, .. } => {
+                if self.state.open.as_ref().is_some_and(|o| o.id == chat_id) {
+                    self.state.open = None;
+                    self.panel_kanan = None;
+                }
+                self.command(Command::HapusChat { chat_id });
+            }
+            Konfirmasi::Blokir { jid, ya, .. } => self.command(Command::Blokir { jid, ya }),
+            Konfirmasi::KeluarGrup { chat_id, .. } => self.command(Command::KeluarGrup { chat_id }),
         }
     }
 
@@ -529,6 +822,9 @@ impl RustWaApp {
         if self.state.open.as_ref().is_none_or(|o| o.id != chat.id) {
             self.balas = None;
             self.dipilih = None;
+            self.panel_kanan = None;
+            self.sorot = None;
+            self.lompat_ke = None;
             if self.edit.take().is_some() {
                 self.input.clear();
             }
@@ -536,9 +832,22 @@ impl RustWaApp {
         // Tekstur lampiran chat lain dilepas supaya memori tidak menumpuk.
         self.media.retain(|(c, _), _| *c == chat.id);
         self.thumbs.get_mut().retain(|(c, _), _| *c == chat.id);
+        if chat.kind == ChatKind::Group && !self.state.anggota.contains_key(&chat.id) {
+            let anggota = lock_store(&self.store)
+                .anggota(&chat.id)
+                .unwrap_or_default();
+            if !anggota.is_empty() {
+                self.state.anggota.insert(chat.id.clone(), anggota);
+            }
+        }
         let efek = self.state.open_chat(chat.id.clone(), chat.kind, messages);
         self.run_effects(vec![efek]);
         self.jump_to_bottom = true;
+        // Anggota grup untuk subjudul header, sekali per sesi.
+        if chat.kind == ChatKind::Group {
+            self.minta_info_chat(false);
+        }
+        self.segarkan_panel();
     }
 
     /// Membuka dialog pilih berkas bawaan sistem di utas terpisah (supaya
@@ -591,7 +900,13 @@ impl RustWaApp {
         if tekan(M::COMMAND, Key::N) {
             self.dialog_chat_baru = Some(String::new());
         }
-        if tekan(M::COMMAND, Key::F) {
+        // Ctrl+Shift+F dulu: Ctrl+F juga cocok bila Shift ikut ditekan.
+        if tekan(shift, Key::F) {
+            if self.state.open.is_some() {
+                self.tab = Tab::Chat;
+                self.buka_panel(PanelKanan::cari());
+            }
+        } else if tekan(M::COMMAND, Key::F) {
             self.tab = Tab::Chat;
             ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("kotak", "cari"))));
         }
@@ -1304,6 +1619,7 @@ impl RustWaApp {
         }
         self.logout_dialog(ui.ctx(), &pal);
         self.dialog_hapus_ui(ui.ctx(), &pal);
+        self.dialog_konfirmasi_ui(ui.ctx(), &pal);
         self.dialog_teruskan_ui(ui.ctx(), &pal);
         // Berkas dari dialog pilih berkas, atau yang diseret ke jendela.
         if let Some(rx) = &self.pilih_berkas {
@@ -1637,6 +1953,52 @@ impl RustWaApp {
                 .frame(egui::Frame::new().fill(pal.chat_bg))
                 .show(ui, |ui| self.panel_kanan_bagian(ui, pal, view));
             return;
+        }
+        if let Some(mut panel) = self.panel_kanan.take()
+            && let Some(open) = &self.state.open
+        {
+            let mut anggota = self
+                .state
+                .anggota
+                .get(&open.id)
+                .cloned()
+                .unwrap_or_default();
+            crate::model::urutkan_anggota(&mut anggota, &self.state.saya, &self.state.names);
+            let judul = self.state.title_of(&open.id, open.kind);
+            let bisu = self
+                .state
+                .chats
+                .iter()
+                .find(|c| c.id == open.id)
+                .is_some_and(|c| c.pengaturan.bisu(format::now_secs()));
+            let data = panel_info::DataInfo {
+                chat_id: &open.id,
+                kind: open.kind,
+                judul: &judul,
+                info: self.state.info_chat.get(&open.id),
+                anggota: &anggota,
+                names: &self.state.names,
+                saya: &self.state.saya,
+                bisu,
+                offset: format::local_offset_secs(),
+            };
+            let mut aksi = None;
+            egui::Panel::right("panel_kanan")
+                .exact_size(panel_info::LEBAR_PANEL)
+                .resizable(false)
+                .show_separator_line(true)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.list_bg)
+                        .stroke(egui::Stroke::new(1.0, pal.divider)),
+                )
+                .show(ui, |ui| {
+                    aksi = panel_info::panel(ui, pal, view, &mut panel, &data);
+                });
+            self.panel_kanan = Some(panel);
+            if let Some(aksi) = aksi {
+                self.jalankan_aksi_panel(aksi);
+            }
         }
         if self.state.open.is_some() {
             egui::Panel::top("header_chat")
@@ -2392,7 +2754,16 @@ impl RustWaApp {
             .teks_mengetik(&open.id, open.kind == ChatKind::Group);
         let anak = match open.kind {
             _ if mengetik.is_some() => mengetik.clone(),
-            ChatKind::Group => Some("Grup".to_owned()),
+            ChatKind::Group => Some(
+                self.state
+                    .anggota
+                    .get(&open.id)
+                    .map(|a| {
+                        crate::model::ringkasan_anggota(a, &self.state.saya, &self.state.names, 40)
+                    })
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| "Klik di sini untuk info grup".to_owned()),
+            ),
             // Nomor lengkap di bawah nama, juga untuk chat ber-LID yang
             // nomornya sudah diketahui.
             ChatKind::Direct => crate::model::nomor_tampil(&open.id, &self.state.names)
@@ -2408,15 +2779,16 @@ impl RustWaApp {
             open.kind == ChatKind::Group,
             pal,
         );
-        // Ikon aksi di kanan, seperti WhatsApp. Panggilan dan cari belum
-        // berfungsi (redup); menu ⋮ aktif.
+        // Ikon aksi di kanan, seperti WhatsApp. Panggilan belum berfungsi
+        // (redup); cari dan menu ⋮ aktif.
         let redup = pal.text_secondary.gamma_multiply(0.6);
         let aksi: [(&str, GambarIkon, bool); 4] = [
             ("Panggilan video", icons::video, false),
             ("Panggilan suara", icons::phone, false),
-            ("Cari di chat", icons::search, false),
+            ("Cari di chat", icons::search, true),
             ("Menu chat", icons::dots_vertical, true),
         ];
+        let mut buka_cari = false;
         let mut kanan_aksi = rect.right() - 12.0;
         let mut pilihan_menu: Option<MenuHeader> = None;
         let chat_ini = self.state.chats.iter().find(|c| c.id == open.id).cloned();
@@ -2440,7 +2812,11 @@ impl RustWaApp {
                 22.0,
                 if aktif { pal.text_secondary } else { redup },
             );
-            if aktif {
+            if nama == "Cari di chat" {
+                if resp.on_hover_text("Cari di chat (Ctrl+Shift+F)").clicked() {
+                    buka_cari = true;
+                }
+            } else if aktif {
                 egui::Popup::menu(&resp).show(|ui| {
                     pilihan_menu = menu_header(ui, chat_ini.as_ref());
                     if pilihan_menu.is_some() {
@@ -2452,6 +2828,17 @@ impl RustWaApp {
             }
             kanan_aksi -= 40.0;
         }
+        // Nama dan foto bisa diklik untuk membuka info kontak/grup.
+        let area_info = egui::Rect::from_min_max(rect.min, pos2(kanan_aksi - 8.0, rect.max.y));
+        let klik_info = ui
+            .interact(area_info, egui::Id::unique("header-info"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if open.kind == ChatKind::Group {
+                "Info grup"
+            } else {
+                "Info kontak"
+            })
+            .clicked();
         let x = rect.left() + 16.0 + 40.0 + 14.0;
         let lebar = kanan_aksi - x - 8.0;
         let (y_judul, y_anak) = if anak.is_some() {
@@ -2483,7 +2870,33 @@ impl RustWaApp {
             egui::Stroke::new(1.0, pal.divider),
         );
         let chat_id = open.id.clone();
+        let judul_chat = judul.clone();
+        if klik_info {
+            if matches!(self.panel_kanan, Some(PanelKanan::Info { .. })) {
+                self.panel_kanan = None;
+            } else {
+                pilihan_menu = Some(MenuHeader::Info);
+            }
+        }
+        if buka_cari {
+            pilihan_menu = Some(MenuHeader::Cari);
+        }
         match pilihan_menu {
+            Some(MenuHeader::Info) => self.jalankan_aksi_panel(AksiPanel::KeInfo),
+            Some(MenuHeader::Cari) => self.buka_panel(PanelKanan::cari()),
+            Some(MenuHeader::Berbintang) => self.jalankan_aksi_panel(AksiPanel::KeBerbintang),
+            Some(MenuHeader::Kosongkan) => {
+                self.konfirmasi = Some(Konfirmasi::Kosongkan {
+                    chat_id,
+                    judul: judul_chat,
+                })
+            }
+            Some(MenuHeader::Hapus) => {
+                self.konfirmasi = Some(Konfirmasi::Hapus {
+                    chat_id,
+                    judul: judul_chat,
+                })
+            }
             Some(MenuHeader::Riwayat(terbaru)) => {
                 self.command(Command::AmbilRiwayat { chat_id, terbaru })
             }
@@ -2493,6 +2906,7 @@ impl RustWaApp {
                 self.state.open = None;
                 self.dipilih = None;
                 self.balas = None;
+                self.panel_kanan = None;
             }
             None => {}
         }
@@ -2534,6 +2948,23 @@ impl RustWaApp {
         let offset = format::local_offset_secs();
         let sekarang = format::now_secs();
         let lompat = std::mem::take(&mut self.jump_to_bottom);
+        let lompat_ke = self.lompat_ke.take();
+        if self
+            .sorot
+            .as_ref()
+            .is_some_and(|(_, sejak)| sejak.elapsed() > LAMA_SOROT)
+        {
+            self.sorot = None;
+        }
+        let sorot = self.sorot.as_ref().map(|(id, sejak)| {
+            (
+                id.clone(),
+                sejak.elapsed().as_secs_f32() / LAMA_SOROT.as_secs_f32(),
+            )
+        });
+        if sorot.is_some() {
+            ui.ctx().request_repaint();
+        }
         let Some(open) = &self.state.open else {
             return;
         };
@@ -2546,7 +2977,7 @@ impl RustWaApp {
         let tepi = (ui.available_width() * 0.025).clamp(12.0, 28.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .stick_to_bottom(true)
+            .stick_to_bottom(lompat_ke.is_none() && sorot.is_none())
             .show(ui, |ui| {
                 egui::Frame::new()
                     .inner_margin(Margin {
@@ -2603,6 +3034,7 @@ impl RustWaApp {
                                             != names.nomor_jid(&msg.sender).unwrap_or(&msg.sender)
                                 });
                             ui.add_space(if awal_rangkaian { 12.0 } else { 2.0 });
+                            let atas = ui.cursor().top();
                             chatview::message_row(
                                 ui,
                                 pal,
@@ -2613,6 +3045,24 @@ impl RustWaApp {
                                 awal_rangkaian,
                                 offset,
                             );
+                            let baris = egui::Rect::from_x_y_ranges(
+                                ui.max_rect().x_range(),
+                                atas..=ui.cursor().top(),
+                            );
+                            if lompat_ke.as_deref() == Some(msg.id.as_str()) {
+                                ui.scroll_to_rect(baris, Some(Align::Center));
+                            }
+                            if let Some((id, t)) = &sorot
+                                && *id == msg.id
+                            {
+                                // Kilasan hijau yang memudar, seperti WhatsApp.
+                                let alfa = 0.22 * (1.0 - t.clamp(0.0, 1.0));
+                                ui.painter().rect_filled(
+                                    baris.expand2(vec2(tepi, 2.0)),
+                                    0.0,
+                                    pal.accent.gamma_multiply(alfa),
+                                );
+                            }
                         }
                         ui.add_space(10.0);
                         if lompat {
@@ -3150,15 +3600,44 @@ fn chat_row(
 
 /// Pilihan menu ⋮ di header chat.
 enum MenuHeader {
+    Info,
+    Cari,
+    Berbintang,
     Riwayat(bool),
     Pilih,
     Atur(AksiChat),
+    Kosongkan,
+    Hapus,
     Tutup,
 }
 
 fn menu_header(ui: &mut egui::Ui, chat: Option<&ChatSummary>) -> Option<MenuHeader> {
     let warna = ui.visuals().text_color();
     let mut pilih = None;
+    let grup = chat.is_some_and(|c| c.kind == ChatKind::Group);
+    if ui
+        .button(theme::label_ikon(
+            ikon::PROFIL,
+            if grup { "Info grup" } else { "Info kontak" },
+            warna,
+        ))
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Info);
+    }
+    if ui
+        .button(theme::label_ikon(ikon::CARI, "Cari pesan", warna))
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Cari);
+    }
+    if ui
+        .button(theme::label_ikon(ikon::BINTANG, "Pesan berbintang", warna))
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Berbintang);
+    }
+    ui.separator();
     if ui
         .button(theme::label_ikon(
             ikon::UNDUH,
@@ -3196,6 +3675,18 @@ fn menu_header(ui: &mut egui::Ui, chat: Option<&ChatSummary>) -> Option<MenuHead
         }
     }
     ui.separator();
+    if ui
+        .button(theme::label_ikon(ikon::HAPUS, "Kosongkan chat", warna))
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Kosongkan);
+    }
+    if ui
+        .button(theme::label_ikon(ikon::HAPUS, "Hapus chat", warna))
+        .clicked()
+    {
+        pilih = Some(MenuHeader::Hapus);
+    }
     if ui
         .button(theme::label_ikon(ikon::TUTUP, "Tutup chat", warna))
         .clicked()
@@ -3481,6 +3972,133 @@ mod tests {
         app.apply_event(BackendEvent::Ready { paired: true });
         app.apply_event(BackendEvent::Connected);
         app
+    }
+
+    #[test]
+    fn panel_info_kontak_dan_grup_tampil_dengan_aksi() {
+        let mut app = app_online_dengan_data();
+        app.open_chat_by_id("62811@s.whatsapp.net");
+        app.apply_event(BackendEvent::InfoChat(crate::model::InfoChat {
+            chat_id: "62811@s.whatsapp.net".into(),
+            info: Some("Sedang sibuk".into()),
+            diblokir: Some(false),
+            ..Default::default()
+        }));
+        app.buka_panel(PanelKanan::Info {
+            media: Vec::new(),
+            media_total: 0,
+            bintang: 0,
+        });
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "Info kontak"));
+        assert!(ada(&teks, "Sedang sibuk"));
+        assert!(ada(&teks, "Blokir Budi Santoso"));
+        assert!(ada(&teks, "Kosongkan chat"));
+        // Grup: anggota, admin, dan subjudul header berisi nama anggota.
+        app.apply_event(BackendEvent::Saya(vec!["62899@s.whatsapp.net".into()]));
+        app.apply_event(BackendEvent::InfoChat(crate::model::InfoChat {
+            chat_id: "1203@g.us".into(),
+            anggota: vec![
+                crate::model::AnggotaGrup {
+                    jid: "62822@s.whatsapp.net".into(),
+                    peran: crate::model::PeranAnggota::Admin,
+                },
+                crate::model::AnggotaGrup {
+                    jid: "62899@s.whatsapp.net".into(),
+                    peran: crate::model::PeranAnggota::Anggota,
+                },
+            ],
+            ..Default::default()
+        }));
+        app.open_chat_by_id("1203@g.us");
+        assert!(app.panel_kanan.is_none(), "panel ditutup saat ganti chat");
+        app.buka_panel(PanelKanan::Info {
+            media: Vec::new(),
+            media_total: 0,
+            bintang: 0,
+        });
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "Info grup"));
+        assert!(ada(&teks, "2 anggota"));
+        assert!(ada(&teks, "Admin grup"));
+        assert!(ada(&teks, "Keluar grup"));
+        assert!(ada(&teks, "Anda"));
+    }
+
+    #[test]
+    fn cari_di_chat_lalu_lompat_ke_pesan_lama() {
+        let mut app = app_uji();
+        {
+            let mut store = lock_store(&app.store);
+            let budi = "62811@s.whatsapp.net";
+            let mut batch = Vec::new();
+            for i in 0..(BATAS_PESAN as i64 + 50) {
+                let teks = if i == 3 { "kunci rahasia" } else { "isi biasa" };
+                batch.push(NewMessage {
+                    message: pesan(budi, &format!("m{i}"), 1000 + i, teks, false),
+                    kind: ChatKind::Direct,
+                    read: true,
+                    media_proto: None,
+                });
+            }
+            store.insert_batch(&batch).unwrap();
+        }
+        app.reload_from_store();
+        app.apply_event(BackendEvent::Ready { paired: true });
+        app.open_chat_by_id("62811@s.whatsapp.net");
+        assert!(
+            !app.state
+                .open
+                .as_ref()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.id == "m3")
+        );
+        app.cari_di_chat("RAHASIA");
+        let Some(PanelKanan::Cari { hasil, .. }) = &app.panel_kanan else {
+            panic!("panel cari tidak terbuka");
+        };
+        assert_eq!(hasil.len(), 1);
+        let target = hasil[0].clone();
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "1 pesan ditemukan"));
+        app.lompat_ke_pesan(&target);
+        let open = app.state.open.as_ref().unwrap();
+        assert!(
+            open.messages.iter().any(|m| m.id == "m3"),
+            "pesan lama ikut dimuat"
+        );
+        assert_eq!(app.lompat_ke.as_deref(), Some("m3"));
+        gambar_teks(&mut app);
+        assert!(app.lompat_ke.is_none(), "lompatan dipakai sekali");
+        assert!(app.sorot.is_some());
+    }
+
+    #[test]
+    fn konfirmasi_hapus_chat_menutup_chat_yang_terbuka() {
+        let mut app = app_online_dengan_data();
+        app.open_chat_by_id("62811@s.whatsapp.net");
+        app.konfirmasi = Some(Konfirmasi::Hapus {
+            chat_id: "62811@s.whatsapp.net".into(),
+            judul: "Budi Santoso".into(),
+        });
+        // Jendela modal baru tampil setelah frame pertama mengukur isinya.
+        let ctx = egui::Context::default();
+        RustWaApp::setup(&ctx);
+        let mut teks = Vec::new();
+        for _ in 0..2 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0)));
+            let mut output = ctx.run_ui(raw, |ui| app.show(ui));
+            output.textures_delta.clear();
+            teks.clear();
+            for clipped in &output.shapes {
+                kumpulkan(&clipped.shape, &mut teks);
+            }
+        }
+        assert!(ada(&teks, "Hapus chat Budi Santoso?"));
+        assert!(app.konfirmasi.is_some(), "menunggu jawaban");
     }
 
     #[test]

@@ -106,6 +106,29 @@ pub enum Command {
         chat_id: ChatId,
         pesan: Vec<(String, String)>,
     },
+    /// Muat info chat: info dan status blokir kontak, atau metadata grup.
+    MuatInfoChat {
+        chat_id: ChatId,
+    },
+    /// Blokir (`ya`) atau buka blokir kontak.
+    Blokir {
+        jid: String,
+        ya: bool,
+    },
+    /// Keluar dari grup.
+    KeluarGrup {
+        chat_id: ChatId,
+    },
+    /// Kosongkan chat (ikut ke ponsel). Pesan berbintang disimpan bila
+    /// `simpan_bintang`.
+    KosongkanChat {
+        chat_id: ChatId,
+        simpan_bintang: bool,
+    },
+    /// Hapus chat beserta pesannya (ikut ke ponsel).
+    HapusChat {
+        chat_id: ChatId,
+    },
     /// Cabut perangkat dari akun, hapus sesi dan riwayat lokal, mulai dari awal.
     Logout,
     /// Mulai ulang sesi tanpa menghapus apa pun (mis. setelah QR kedaluwarsa).
@@ -146,6 +169,10 @@ pub enum BackendEvent {
     },
     /// Profil sendiri.
     Profil(crate::pengaturan::ProfilSaya),
+    /// JID akun sendiri (nomor dan LID), diketahui setelah tersambung.
+    Saya(Vec<String>),
+    /// Info sebuah chat untuk panel info.
+    InfoChat(crate::model::InfoChat),
     /// Pengaturan privasi akun.
     Privasi(
         Vec<(

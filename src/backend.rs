@@ -446,6 +446,7 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
             log::info!("tersambung ke WhatsApp");
             crate::diag::hapus_galat();
             shared.refresh_own(&client);
+            emit.emit(BackendEvent::Saya(shared.own_ids()));
             shared.online.send_replace(true);
             emit.emit(BackendEvent::Connected);
             lengkapi_alias(shared.clone(), client.clone(), true);
@@ -619,6 +620,22 @@ async fn handle_event(shared: Arc<Shared>, event: Arc<Event>, client: Arc<Client
                 AksiChat::Bisukan(None)
             };
             atur_dari_ponsel(&shared, &u.jid, aksi, u.timestamp.as_secs()).await;
+        }
+        Event::DeleteChatUpdate(u) => {
+            let sampai = u
+                .action
+                .message_range
+                .as_option()
+                .and_then(|r| r.last_message_timestamp);
+            hapus_dari_ponsel(&shared, &u.jid, sampai, None).await;
+        }
+        Event::ClearChatUpdate(u) => {
+            let sampai = u
+                .action
+                .message_range
+                .as_option()
+                .and_then(|r| r.last_message_timestamp);
+            hapus_dari_ponsel(&shared, &u.jid, sampai, Some(!u.delete_starred)).await;
         }
         Event::MarkChatAsReadUpdate(u) => {
             let aksi = AksiChat::TandaiDibaca(u.action.read.unwrap_or(true));
@@ -810,10 +827,15 @@ async fn after_fatal(
             | Command::BukaSaluran { .. }
             | Command::Teruskan { .. }
             | Command::EditPesan { .. }
-            | Command::HapusPesan { .. } => emit.emit(BackendEvent::Notice(
+            | Command::HapusPesan { .. }
+            | Command::Blokir { .. }
+            | Command::KeluarGrup { .. }
+            | Command::KosongkanChat { .. }
+            | Command::HapusChat { .. } => emit.emit(BackendEvent::Notice(
                 "Belum tersambung, pesan tidak dikirim.".into(),
             )),
             Command::Avatars(_)
+            | Command::MuatInfoChat { .. }
             | Command::UnduhMedia { .. }
             | Command::UnduhMediaProto { .. }
             | Command::AturChat { .. }
@@ -1051,6 +1073,229 @@ async fn atur_chat_server(
         Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
             "Pengaturan chat gagal dikirim ke WhatsApp: {e}"
         ))),
+    }
+}
+
+/// Chat dihapus (`simpan_bintang: None`) atau dikosongkan dari ponsel,
+/// sampai pesan pada detik `sampai` (semua bila tidak disebut).
+async fn hapus_dari_ponsel(
+    shared: &Arc<Shared>,
+    jid: &Jid,
+    sampai: Option<i64>,
+    simpan_bintang: Option<bool>,
+) {
+    let jid = jid.to_non_ad_string();
+    let hasil = db(&shared.store, move |s| {
+        let id = s.chat_kanonik(&jid)?;
+        match simpan_bintang {
+            None => s.hapus_chat(&id, sampai),
+            Some(simpan) => Ok(s.kosongkan_chat(&id, sampai, simpan)? > 0),
+        }
+    })
+    .await;
+    match hasil {
+        Ok(true) => shared.emit.emit(BackendEvent::Reload),
+        Ok(false) => {}
+        Err(e) => log::warn!("penghapusan chat dari ponsel gagal disimpan: {e}"),
+    }
+}
+
+/// Memuat info chat untuk panel info: info (about) dan status blokir
+/// kontak, atau deskripsi dan anggota grup. Anggota grup disimpan supaya
+/// subjudul header tetap ada saat tidak tersambung.
+async fn muat_info_chat(client: Arc<Client>, shared: Arc<Shared>, chat_id: String) {
+    if !*shared.online.borrow() {
+        return;
+    }
+    let Ok(jid) = chat_id.parse::<Jid>() else {
+        return;
+    };
+    let mut info = crate::model::InfoChat {
+        chat_id: chat_id.clone(),
+        ..Default::default()
+    };
+    if chat_id.ends_with("@g.us") {
+        let m = match client.groups().fetch_metadata(&jid).await {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("info grup gagal dimuat: {e}");
+                return;
+            }
+        };
+        use whatsapp_rust::ParticipantType;
+        let mut alias = Vec::new();
+        for p in &m.participants {
+            let peran = match p.participant_type {
+                ParticipantType::SuperAdmin => crate::model::PeranAnggota::Pembuat,
+                ParticipantType::Admin => crate::model::PeranAnggota::Admin,
+                _ => crate::model::PeranAnggota::Anggota,
+            };
+            let lid = p
+                .lid
+                .as_ref()
+                .or(Some(&p.jid).filter(|j| j.is_lid()))
+                .map(|j| j.to_non_ad_string());
+            let pn = p
+                .phone_number
+                .as_ref()
+                .or(Some(&p.jid).filter(|j| !j.is_lid()))
+                .map(|j| j.to_non_ad_string());
+            if let (Some(lid), Some(pn)) = (&lid, &pn) {
+                alias.push((lid.clone(), pn.clone()));
+            }
+            info.anggota.push(crate::model::AnggotaGrup {
+                // Nomor bila diketahui, supaya cocok dengan buku nama.
+                jid: pn.or(lid).unwrap_or_else(|| p.jid.to_non_ad_string()),
+                peran,
+            });
+        }
+        info.deskripsi = m.description.filter(|d| !d.trim().is_empty());
+        info.dibuat = m.creation_time.map(|t| t as i64);
+        info.pembuat = m
+            .creator_pn
+            .as_ref()
+            .or(m.creator.as_ref())
+            .map(|j| j.to_non_ad_string());
+        info.hanya_admin = m.is_announcement;
+        let anggota = info.anggota.clone();
+        let subjek = m.subject.clone();
+        let id = chat_id.clone();
+        let emit = shared.emit.clone();
+        let simpan = db(&shared.store, move |s| {
+            announce_aliases(s, &emit, alias)?;
+            if let Some(subjek) = subjek.as_deref() {
+                s.offer_name(&id, subjek, crate::model::NameSource::Resmi)?;
+            }
+            s.set_anggota(&id, &anggota)
+        })
+        .await;
+        if let Err(e) = simpan {
+            log::warn!("anggota grup gagal disimpan: {e}");
+        }
+    } else {
+        match client
+            .contacts()
+            .get_user_info(std::slice::from_ref(&jid))
+            .await
+        {
+            Ok(hasil) => {
+                if let Some(u) = hasil.into_values().next() {
+                    info.info = u.status.filter(|s| !s.trim().is_empty());
+                    info.bisnis = u.is_business;
+                }
+            }
+            Err(e) => log::warn!("info kontak gagal dimuat: {e}"),
+        }
+        info.diblokir = client.blocking().is_blocked(&jid).await.ok();
+    }
+    shared.emit.emit(BackendEvent::InfoChat(info));
+}
+
+async fn blokir(client: Arc<Client>, shared: Arc<Shared>, jid: String, ya: bool) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let Ok(target) = jid.parse::<Jid>() else {
+        return;
+    };
+    let hasil = if ya {
+        client.blocking().block(&target).await
+    } else {
+        client.blocking().unblock(&target).await
+    };
+    match hasil {
+        Ok(()) => {
+            shared.emit.emit(BackendEvent::Notice(if ya {
+                "Kontak diblokir.".into()
+            } else {
+                "Blokir kontak dibuka.".into()
+            }));
+            muat_info_chat(client, shared, jid).await;
+        }
+        Err(e) => shared.emit.emit(BackendEvent::Notice(format!(
+            "Gagal {} kontak: {e}",
+            if ya { "memblokir" } else { "membuka blokir" }
+        ))),
+    }
+}
+
+async fn keluar_grup(client: Arc<Client>, shared: Arc<Shared>, chat_id: String) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let Ok(jid) = chat_id.parse::<Jid>() else {
+        return;
+    };
+    match client.groups().leave(jid).await {
+        Ok(()) => {
+            let id = chat_id.clone();
+            let _ = db(&shared.store, move |s| s.set_anggota(&id, &[])).await;
+            shared
+                .emit
+                .emit(BackendEvent::Notice("Anda keluar dari grup.".into()));
+            shared.emit.emit(BackendEvent::Reload);
+        }
+        Err(e) => shared
+            .emit
+            .emit(BackendEvent::Notice(format!("Gagal keluar dari grup: {e}"))),
+    }
+}
+
+/// Mengosongkan (`simpan_bintang: Some`) atau menghapus (`None`) chat:
+/// dikirim ke server dulu supaya ikut di ponsel, lalu dihapus lokal.
+async fn kosongkan_chat(
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    chat_id: String,
+    simpan_bintang: Option<bool>,
+) {
+    if !harus_online(&shared) {
+        return;
+    }
+    let Ok(jid) = chat_id.parse::<Jid>() else {
+        return;
+    };
+    let id = chat_id.clone();
+    let terakhir = db(&shared.store, move |s| s.pesan_jangkar(&id, true))
+        .await
+        .ok()
+        .flatten()
+        .map(|(_, _, ts)| ts);
+    let rentang = terakhir.map(|ts| whatsapp_rust::message_range(ts, None, std::iter::empty()));
+    let aksi = client.chat_actions();
+    let hasil = match simpan_bintang {
+        None => aksi.delete_chat(&jid, true, rentang).await,
+        Some(simpan) => {
+            use whatsapp_rust::{ClearChatOptions, MediaDeletion, StarredMessages};
+            let opsi = ClearChatOptions::default()
+                .with_media(MediaDeletion::Delete)
+                .with_starred_messages(if simpan {
+                    StarredMessages::Keep
+                } else {
+                    StarredMessages::Delete
+                });
+            aksi.clear_chat_with_options(&jid, opsi, rentang).await
+        }
+    };
+    if let Err(e) = hasil {
+        shared.emit.emit(BackendEvent::Notice(format!(
+            "Chat gagal {} di WhatsApp: {e}",
+            if simpan_bintang.is_some() {
+                "dikosongkan"
+            } else {
+                "dihapus"
+            }
+        )));
+        return;
+    }
+    let hasil = db(&shared.store, move |s| match simpan_bintang {
+        None => s.hapus_chat(&chat_id, terakhir),
+        Some(simpan) => Ok(s.kosongkan_chat(&chat_id, terakhir, simpan)? > 0),
+    })
+    .await;
+    match hasil {
+        Ok(_) => shared.emit.emit(BackendEvent::Reload),
+        Err(e) => log::warn!("chat gagal dihapus lokal: {e}"),
     }
 }
 
@@ -1625,6 +1870,26 @@ async fn run_session(
                 }
                 Some(Command::HapusPesan { target, untuk_semua, ts }) => {
                     sends.spawn(hapus_pesan(client.clone(), shared.clone(), target, untuk_semua, ts));
+                }
+                Some(Command::MuatInfoChat { chat_id }) => {
+                    sends.spawn(muat_info_chat(client.clone(), shared.clone(), chat_id));
+                }
+                Some(Command::Blokir { jid, ya }) => {
+                    sends.spawn(blokir(client.clone(), shared.clone(), jid, ya));
+                }
+                Some(Command::KeluarGrup { chat_id }) => {
+                    sends.spawn(keluar_grup(client.clone(), shared.clone(), chat_id));
+                }
+                Some(Command::KosongkanChat { chat_id, simpan_bintang }) => {
+                    sends.spawn(kosongkan_chat(
+                        client.clone(),
+                        shared.clone(),
+                        chat_id,
+                        Some(simpan_bintang),
+                    ));
+                }
+                Some(Command::HapusChat { chat_id }) => {
+                    sends.spawn(kosongkan_chat(client.clone(), shared.clone(), chat_id, None));
                 }
                 Some(Command::AturChat { chat_id, aksi }) => {
                     sends.spawn(atur_chat_server(client.clone(), shared.clone(), chat_id, aksi));

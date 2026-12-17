@@ -25,6 +25,7 @@ pub mod media;
 pub mod model;
 pub mod net;
 pub mod notifikasi;
+pub mod panel_info;
 pub mod paths;
 pub mod pengaturan;
 pub mod qr;
