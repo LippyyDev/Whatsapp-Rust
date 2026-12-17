@@ -577,6 +577,7 @@ fn main() -> eframe::Result {
                 "media2" => [1040.0, 1500.0],
                 "info" | "infogrup" | "cari" | "berbintang" => [1280.0, 760.0],
                 "infogrup2" => [1280.0, 1300.0],
+                "tampilan" => [1280.0, 1500.0],
                 _ => [1040.0, 700.0],
             }),
         ..Default::default()
@@ -588,6 +589,23 @@ fn main() -> eframe::Result {
             RustWaApp::setup(&cc.egui_ctx);
             let ctx = cc.egui_ctx.clone();
             let mut app = RustWaApp::new(data_contoh(), None, None);
+            if let Some(rs) = &cc.wgpu_render_state {
+                app.set_format_layar(rs.target_format);
+            }
+            // RUSTWA_KACA=1 menyalakan mode Liquid Glass; RUSTWA_LATAR=n memilih gradien.
+            if std::env::var("RUSTWA_KACA").is_ok() {
+                app.atur_lokal(|l| l.kaca.aktif = true);
+            }
+            if let Ok(n) = std::env::var("RUSTWA_LATAR").map(|v| v.parse::<u8>().unwrap_or(0)) {
+                app.atur_lokal(|l| l.latar = rustwa::pengaturan::Latar::Gradien(n));
+            }
+            if let Ok(a) = std::env::var("RUSTWA_AKSEN") {
+                let aksen = rustwa::pengaturan::Aksen::SEMUA
+                    .into_iter()
+                    .find(|x| x.kode() == a)
+                    .unwrap_or(rustwa::pengaturan::Aksen::Hijau);
+                app.atur_lokal(|l| l.aksen = aksen);
+            }
             // RUSTWA_TEMA=terang untuk melihat tema terang.
             if std::env::var("RUSTWA_TEMA").as_deref() == Ok("terang") {
                 app.set_tema(rustwa::pengaturan::Tema::Terang);
@@ -627,7 +645,7 @@ fn main() -> eframe::Result {
                         "chat" => app.open_chat_by_id(BUDI),
                         "grup" => app.open_chat_by_id(GRUP),
                         "panggilan" => app.set_tab(rustwa::bagian::Tab::Panggilan),
-                        "pengaturan" | "privasi" => {
+                        "pengaturan" | "privasi" | "tampilan" => {
                             use rustwa::pengaturan::{
                                 KategoriPrivasi as K, NilaiPrivasi as N, ProfilSaya,
                             };
@@ -647,6 +665,11 @@ fn main() -> eframe::Result {
                             if other == "privasi" {
                                 app.set_bagian_pengaturan(
                                     rustwa::layar_pengaturan::BagianPengaturan::Privasi,
+                                );
+                            }
+                            if other == "tampilan" {
+                                app.set_bagian_pengaturan(
+                                    rustwa::layar_pengaturan::BagianPengaturan::Tampilan,
                                 );
                             }
                         }

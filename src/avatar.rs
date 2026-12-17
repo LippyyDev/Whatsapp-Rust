@@ -161,6 +161,8 @@ pub struct AvatarView<'a> {
     pub aksi: Option<&'a RefCell<Option<crate::chatview::AksiPesan>>>,
     /// Mode pilih: ID pesan yang terpilih di chat terbuka.
     pub dipilih: Option<&'a std::collections::HashSet<String>>,
+    /// Mode Liquid Glass: tempat gelembung mendaftarkan bentuk kacanya.
+    pub kaca: Option<&'a RefCell<Vec<crate::kaca::BentukTerdaftar>>>,
 }
 
 impl AvatarView<'_> {
@@ -341,6 +343,7 @@ mod tests {
                 names: None,
                 aksi: None,
                 dipilih: None,
+                kaca: None,
             };
             tampilan.gambar(
                 ui,
@@ -388,6 +391,7 @@ mod tests {
                 names: None,
                 aksi: None,
                 dipilih: None,
+                kaca: None,
             };
             tampilan.gambar(
                 ui,

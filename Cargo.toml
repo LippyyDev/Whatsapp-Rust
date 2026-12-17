@@ -2,7 +2,7 @@
 name = "rustwa"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.99"
 description = "RustWA: klien WhatsApp Desktop tidak resmi untuk Windows, ditulis dalam Rust (egui)"
 authors = ["LippyyDev"]
 repository = "https://github.com/LippyyDev/Whatsapp-Rust"
@@ -49,6 +49,7 @@ cpal = "0.18"
 openh264 = "0.9"
 mp4 = "0.14"
 hayro = "0.10"
+liquid-rust = "0.2.6"
 
 [target.'cfg(windows)'.dependencies]
 # Untuk mewarnai bilah judul jendela sesuai tema (DwmSetWindowAttribute).

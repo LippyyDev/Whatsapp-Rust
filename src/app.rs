@@ -148,6 +148,17 @@ pub struct RustWaApp {
     kecepatan_audio: f32,
     /// Hasil dialog "Simpan sebagai…" yang sedang terbuka.
     simpan: Option<std::sync::mpsc::Receiver<Option<Result<PathBuf, String>>>>,
+    /// Mode Liquid Glass (liquid-rust lewat wgpu).
+    kaca: crate::kaca::Kaca,
+    /// Mode kaca aktif pada frame sebelumnya (untuk membersihkan saat dimatikan).
+    kaca_tadi: bool,
+    /// Skala tampilan dan warna aksen yang terakhir diterapkan.
+    zoom_diterapkan: Option<f32>,
+    aksen_diterapkan: Option<[u8; 3]>,
+    /// Wallpaper percakapan (gradien/gambar) di luar mode kaca.
+    latar_chat: LatarChat,
+    /// Hasil dialog pilih gambar wallpaper.
+    pilih_latar: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     /// Hasil ekspor chat yang sedang berjalan (dialog simpan berkas).
     ekspor: Option<std::sync::mpsc::Receiver<Option<Result<PathBuf, String>>>>,
     /// Mode tautkan dengan nomor telepon: isian nomornya dan apakah kode
@@ -189,6 +200,14 @@ impl DialogPolling {
     pub fn bisa_dikirim(&self) -> bool {
         !self.pertanyaan.trim().is_empty() && (2..=12).contains(&self.pilihan_sah().len())
     }
+}
+
+/// Wallpaper percakapan yang sudah dibuat (di luar mode kaca).
+#[derive(Default)]
+struct LatarChat {
+    kunci: Option<(crate::pengaturan::Latar, Option<PathBuf>)>,
+    rx: Option<std::sync::mpsc::Receiver<Result<crate::kaca::GambarLatar, String>>>,
+    tekstur: Option<egui::TextureHandle>,
 }
 
 /// Pesan suara/audio yang sedang aktif: suara hasil dekodenya (setelah
@@ -310,6 +329,12 @@ impl RustWaApp {
             audio: None,
             kecepatan_audio: 1.0,
             simpan: None,
+            kaca: crate::kaca::Kaca::new(),
+            kaca_tadi: false,
+            zoom_diterapkan: None,
+            aksen_diterapkan: None,
+            latar_chat: LatarChat::default(),
+            pilih_latar: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -1355,6 +1380,102 @@ impl RustWaApp {
         }
     }
 
+    /// Format layar egui-wgpu; tanpa ini mode Liquid Glass tidak tersedia.
+    pub fn set_format_layar(&mut self, format: eframe::egui_wgpu::wgpu::TextureFormat) {
+        self.kaca.set_format_layar(format);
+    }
+
+    /// Mengubah pengaturan lokal (pratinjau dan uji); tidak disimpan ke disk.
+    pub fn atur_lokal(&mut self, ubah: impl FnOnce(&mut crate::pengaturan::PengaturanLokal)) {
+        ubah(&mut self.lokal);
+    }
+
+    /// Mode Liquid Glass sedang dipakai: diaktifkan, GPU mendukung, dan
+    /// sudah tertaut (layar penautan tetap biasa).
+    fn kaca_aktif(&self) -> bool {
+        self.lokal.kaca.aktif && self.kaca.tersedia() && self.state.paired
+    }
+
+    /// Menerapkan skala tampilan dan warna aksen bila berubah.
+    fn terapkan_tampilan(&mut self, ctx: &egui::Context) {
+        let zoom = self.lokal.zoom();
+        if self.zoom_diterapkan != Some(zoom) {
+            self.zoom_diterapkan = Some(zoom);
+            ctx.set_zoom_factor(zoom);
+        }
+        let aksen = self.lokal.aksen.rgb();
+        if self.aksen_diterapkan != Some(aksen) {
+            self.aksen_diterapkan = Some(aksen);
+            theme::set_aksen(aksen);
+            theme::terapkan_gaya(ctx);
+            // Bilah judul Windows mengikuti palet baru.
+            self.tema_bilah_judul = None;
+        }
+    }
+
+    /// Latar percakapan di luar mode kaca: pola WhatsApp, polos, gradien,
+    /// atau gambar sendiri (menutupi area, di tengah).
+    fn gambar_latar_chat(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        use crate::pengaturan::Latar;
+        let area = ui.max_rect();
+        let latar = self.lokal.latar;
+        match latar {
+            Latar::Pola => {
+                theme::paint_doodles(&ui.painter_at(area), area, pal.doodle);
+                return;
+            }
+            Latar::Polos => return,
+            Latar::Gradien(_) | Latar::Gambar => {}
+        }
+        let kunci = (latar, self.lokal.gambar_latar.clone());
+        let lc = &mut self.latar_chat;
+        if lc.kunci.as_ref() != Some(&kunci) {
+            lc.kunci = Some(kunci.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            lc.rx = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::kaca::buat_latar(kunci.0, kunci.1.as_deref()));
+            });
+        }
+        if let Some(rx) = &lc.rx {
+            match rx.try_recv() {
+                Ok(Ok(g)) => {
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [g.lebar as usize, g.tinggi as usize],
+                        &g.rgba,
+                    );
+                    lc.tekstur = Some(ui.ctx().load_texture(
+                        "latar-chat",
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                    lc.rx = None;
+                }
+                Ok(Err(e)) => {
+                    log::warn!("wallpaper gagal dibuat: {e}");
+                    lc.tekstur = None;
+                    lc.rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => lc.rx = None,
+            }
+        }
+        match &lc.tekstur {
+            Some(t) => {
+                let u = t.resolution_vec2().max(vec2(1.0, 1.0));
+                let s = (area.width() / u.x).max(area.height() / u.y);
+                let uv = egui::Rect::from_center_size(
+                    pos2(0.5, 0.5),
+                    vec2(area.width() / (u.x * s), area.height() / (u.y * s)),
+                );
+                ui.painter_at(area).image(t.id(), area, uv, Color32::WHITE);
+            }
+            None => theme::paint_doodles(&ui.painter_at(area), area, pal.doodle),
+        }
+    }
+
     /// Toast di bawah tengah jendela, seperti WhatsApp Desktop; hilang
     /// sendiri setelah beberapa detik.
     fn gambar_toast(&mut self, ctx: &egui::Context) {
@@ -2269,7 +2390,19 @@ impl RustWaApp {
             (false, Some(_)) => self.wait_started = None,
             _ => {}
         }
-        let pal = Palette::of(ui.visuals().dark_mode);
+        self.terapkan_tampilan(ui.ctx());
+        let kaca_aktif = self.kaca_aktif();
+        let mut pal = Palette::of(ui.visuals().dark_mode);
+        if kaca_aktif {
+            pal = pal.dengan_kaca(self.lokal.kaca.gelembung);
+            let gambar = self.lokal.gambar_latar.clone();
+            self.kaca
+                .mulai(ui.ctx(), self.lokal.latar, gambar.as_deref());
+        } else if self.kaca_tadi {
+            self.kaca.kosongkan();
+        }
+        self.kaca_tadi = kaca_aktif;
+        let bentuk_kaca = RefCell::new(Vec::new());
         self.siapkan_audio(ui.ctx());
         self.siapkan_penampil();
         if let Some(rx) = &self.simpan {
@@ -2291,6 +2424,22 @@ impl RustWaApp {
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.simpan = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+            }
+        }
+        if let Some(rx) = &self.pilih_latar {
+            match rx.try_recv() {
+                Ok(hasil) => {
+                    self.pilih_latar = None;
+                    if let Some(path) = hasil {
+                        self.lokal.gambar_latar = Some(path);
+                        self.lokal.latar = crate::pengaturan::Latar::Gambar;
+                        self.jalankan_aksi_pengaturan(AksiPengaturan::LokalBerubah);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.pilih_latar = None,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 }
@@ -2329,6 +2478,7 @@ impl RustWaApp {
                 names: Some(&names_view),
                 aksi: Some(&aksi_pesan),
                 dipilih: dipilih.as_ref(),
+                kaca: (kaca_aktif && self.lokal.kaca.gelembung).then_some(&bentuk_kaca),
             };
             if self.state.paired {
                 self.main_screen(ui, &pal, &view);
@@ -2361,6 +2511,14 @@ impl RustWaApp {
         self.avatars = avatars;
         self.media = media;
         self.thumbs = thumbs;
+        if kaca_aktif {
+            for (kunci, rect, jenis) in bentuk_kaca.into_inner() {
+                self.kaca.daftar(kunci, rect, jenis);
+            }
+            let gelap = ui.visuals().dark_mode;
+            self.kaca
+                .selesai(ui.ctx(), &self.lokal.kaca, gelap, self.lokal.aksen.rgb());
+        }
         if let Some(aksi) = aksi_penampil {
             self.jalankan_aksi_penampil(ui.ctx(), aksi);
         }
@@ -2936,22 +3094,39 @@ impl RustWaApp {
     // ------------------------------------------------------------ layar utama
 
     fn main_screen(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
-        egui::Panel::left("rel")
-            .exact_size(LEBAR_REL)
+        use crate::kaca::JenisKaca;
+        // Mode kaca: panel melayang dengan celah, wallpaper terlihat di antaranya.
+        let m: i8 = if pal.kaca { 6 } else { 0 };
+        let mf = f32::from(m);
+        let r = egui::Panel::left("rel")
+            .exact_size(LEBAR_REL + 2.0 * mf)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(pal.rail))
+            .frame(egui::Frame::new().fill(pal.rail).outer_margin(m))
             .show(ui, |ui| self.rail(ui, pal, view));
-        egui::Panel::left("daftar_chat")
+        if pal.kaca {
+            self.kaca
+                .daftar("panel:rel", r.response.rect.shrink(mf), JenisKaca::Panel);
+        }
+        let r = egui::Panel::left("daftar_chat")
             .resizable(true)
             .default_size(400.0)
             .size_range(300.0..=520.0)
-            .frame(egui::Frame::new().fill(pal.list_bg))
+            .show_separator_line(!pal.kaca)
+            .frame(egui::Frame::new().fill(pal.list_bg).outer_margin(m))
             .show(ui, |ui| self.daftar_kiri(ui, pal, view));
+        if pal.kaca {
+            self.kaca
+                .daftar("panel:daftar", r.response.rect.shrink(mf), JenisKaca::Panel);
+        }
         if self.tab != Tab::Chat {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(pal.chat_bg))
+            let r = egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(pal.chat_bg).outer_margin(m))
                 .show(ui, |ui| self.panel_kanan_bagian(ui, pal, view));
+            if pal.kaca && !matches!(self.tab, Tab::Status) {
+                self.kaca
+                    .daftar("panel:bagian", r.response.rect.shrink(mf), JenisKaca::Panel);
+            }
             return;
         }
         if let Some(mut panel) = self.panel_kanan.take()
@@ -2983,35 +3158,43 @@ impl RustWaApp {
                 offset: format::local_offset_secs(),
             };
             let mut aksi = None;
-            egui::Panel::right("panel_kanan")
-                .exact_size(panel_info::LEBAR_PANEL)
+            let r = egui::Panel::right("panel_kanan")
+                .exact_size(panel_info::LEBAR_PANEL + 2.0 * mf)
                 .resizable(false)
-                .show_separator_line(true)
-                .frame(
-                    egui::Frame::new()
-                        .fill(pal.list_bg)
-                        .stroke(egui::Stroke::new(1.0, pal.divider)),
-                )
+                .show_separator_line(!pal.kaca)
+                .frame(egui::Frame::new().fill(pal.list_bg).outer_margin(m).stroke(
+                    egui::Stroke::new(if pal.kaca { 0.0 } else { 1.0 }, pal.divider),
+                ))
                 .show(ui, |ui| {
                     aksi = panel_info::panel(ui, pal, view, &mut panel, &data);
                 });
+            if pal.kaca {
+                self.kaca
+                    .daftar("panel:kanan", r.response.rect.shrink(mf), JenisKaca::Panel);
+            }
             self.panel_kanan = Some(panel);
             if let Some(aksi) = aksi {
                 self.jalankan_aksi_panel(aksi);
             }
         }
         if self.state.open.is_some() {
-            egui::Panel::top("header_chat")
-                .exact_size(60.0)
+            let r = egui::Panel::top("header_chat")
+                .exact_size(60.0 + 2.0 * mf)
                 .resizable(false)
-                .frame(egui::Frame::new().fill(pal.header_bg))
+                .show_separator_line(!pal.kaca)
+                .frame(egui::Frame::new().fill(pal.header_bg).outer_margin(m))
                 .show(ui, |ui| self.chat_header(ui, pal, view));
-            egui::Panel::bottom("kotak_ketik")
+            if pal.kaca {
+                self.kaca
+                    .daftar("bilah:header", r.response.rect.shrink(mf), JenisKaca::Bilah);
+            }
+            let r = egui::Panel::bottom("kotak_ketik")
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(
                     egui::Frame::new()
                         .fill(pal.composer_bg)
+                        .outer_margin(m)
                         .inner_margin(Margin::symmetric(12, 8)),
                 )
                 .show(ui, |ui| {
@@ -3021,6 +3204,10 @@ impl RustWaApp {
                         self.composer(ui, pal);
                     }
                 });
+            if pal.kaca {
+                self.kaca
+                    .daftar("bilah:ketik", r.response.rect.shrink(mf), JenisKaca::Bilah);
+            }
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.chat_bg))
@@ -3231,6 +3418,11 @@ impl RustWaApp {
                     folder_data: self.data_dir.as_deref(),
                     ukuran_media: self.ukuran_media.unwrap_or(0),
                     online: self.state.can_send(),
+                    kaca_tersedia: match (self.kaca.tersedia(), self.kaca.galat()) {
+                        (true, _) => Ok(()),
+                        (false, Some(e)) => Err(e),
+                        (false, None) => Err("perender wgpu tidak aktif".to_owned()),
+                    },
                 };
                 if let Some(a) =
                     layar_pengaturan::panel(ui, pal, view, self.bagian_pengaturan, data)
@@ -3270,6 +3462,19 @@ impl RustWaApp {
                     && let Err(e) = self.lokal.simpan(dir)
                 {
                     log::warn!("pengaturan tidak tersimpan: {e}");
+                }
+            }
+            AksiPengaturan::PilihGambarLatar => {
+                if self.pilih_latar.is_none() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.pilih_latar = Some(rx);
+                    std::thread::spawn(move || {
+                        let hasil = rfd::FileDialog::new()
+                            .set_title("Pilih gambar wallpaper")
+                            .add_filter("Gambar", &["jpg", "jpeg", "png", "webp"])
+                            .pick_file();
+                        let _ = tx.send(hasil);
+                    });
                 }
             }
             AksiPengaturan::BukaFolderData => {
@@ -3914,7 +4119,9 @@ impl RustWaApp {
     }
 
     fn conversation(&mut self, ui: &mut egui::Ui, pal: &Palette, view: &AvatarView) {
-        theme::paint_doodles(&ui.painter_at(ui.max_rect()), ui.max_rect(), pal.doodle);
+        if !pal.kaca {
+            self.gambar_latar_chat(ui, pal);
+        }
         if self.state.open.is_none() {
             ui.centered_and_justified(|ui| {
                 ui.label(
@@ -5344,6 +5551,28 @@ mod tests {
             app.jalankan_aksi_pesan(&ctx, AksiPesan::KecepatanAudio);
             assert_eq!(app.kecepatan_audio, k);
         }
+    }
+
+    #[test]
+    fn halaman_tampilan_dan_kaca_tanpa_gpu() {
+        let mut app = app_online_dengan_data();
+        app.atur_lokal(|l| l.kaca.aktif = true);
+        assert!(
+            !app.kaca_aktif(),
+            "tanpa format layar wgpu, kaca tidak dipakai"
+        );
+        app.set_bagian_pengaturan(BagianPengaturan::Tampilan);
+        let teks = gambar_teks(&mut app);
+        assert!(ada(&teks, "Warna aksen"));
+        assert!(ada(&teks, "Wallpaper"));
+        assert!(ada(&teks, "Ukuran tampilan"));
+        // Skala diterapkan ke konteks (aksen dibiarkan bawaan: aksen bersifat
+        // global dan uji lain berjalan bersamaan).
+        app.atur_lokal(|l| l.skala = 125);
+        let ctx = egui::Context::default();
+        app.terapkan_tampilan(&ctx);
+        // egui menerapkan zoom pada frame berikutnya.
+        assert_eq!(app.zoom_diterapkan, Some(1.25));
     }
 
     #[test]

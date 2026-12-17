@@ -881,6 +881,24 @@ fn bubble(
         }
     }
 
+    // Mode kaca: gelembungnya dari kaca (bagian yang terlihat saja), tanpa ekor.
+    if pal.kaca && warna_isi == Color32::TRANSPARENT {
+        if let Some(k) = view.kaca {
+            let terlihat = hasil.response.rect.intersect(ui.clip_rect());
+            if terlihat.height() > 4.0 && terlihat.width() > 4.0 {
+                k.borrow_mut().push((
+                    format!("g:{}:{}", msg.chat_id, msg.id),
+                    terlihat,
+                    if msg.from_me {
+                        crate::kaca::JenisKaca::Keluar
+                    } else {
+                        crate::kaca::JenisKaca::Masuk
+                    },
+                ));
+            }
+        }
+        return hasil.response.rect;
+    }
     // Ekor kecil di sudut atas untuk pesan pertama dalam rangkaian.
     if awal {
         let r = hasil.response.rect;

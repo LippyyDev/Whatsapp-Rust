@@ -10,6 +10,8 @@ use eframe::egui::{
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
+    /// Mode Liquid Glass: panel tanpa warna latar (kacanya digambar di bawah).
+    pub kaca: bool,
     /// Rel navigasi di paling kiri.
     pub rail: Color32,
     pub list_bg: Color32,
@@ -36,6 +38,7 @@ pub struct Palette {
 impl Palette {
     pub const DARK: Palette = Palette {
         dark: true,
+        kaca: false,
         rail: Color32::from_rgb(31, 32, 32),
         list_bg: Color32::from_rgb(23, 24, 24),
         chat_bg: Color32::from_rgb(19, 21, 21),
@@ -59,6 +62,7 @@ impl Palette {
 
     pub const LIGHT: Palette = Palette {
         dark: false,
+        kaca: false,
         rail: Color32::from_rgb(240, 242, 245),
         list_bg: Color32::from_rgb(255, 255, 255),
         chat_bg: Color32::from_rgb(239, 234, 226),
@@ -80,21 +84,81 @@ impl Palette {
         danger: Color32::from_rgb(234, 0, 56),
     };
 
+    /// Palet tema dengan warna aksen pilihan pengguna (lihat [`set_aksen`]).
     pub fn of(dark: bool) -> Self {
-        if dark { Self::DARK } else { Self::LIGHT }
+        let dasar = if dark { Self::DARK } else { Self::LIGHT };
+        dasar.dengan_aksen(aksen())
+    }
+
+    /// Palet dengan warna aksen lain. Hijau bawaan tidak mengubah apa pun;
+    /// warna lain ikut mewarnai gelembung keluar dan sorotan.
+    pub fn dengan_aksen(mut self, rgb: [u8; 3]) -> Self {
+        if rgb == AKSEN_BAWAAN {
+            return self;
+        }
+        let a = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        self.accent = a;
+        let terang =
+            0.2126 * f32::from(rgb[0]) + 0.7152 * f32::from(rgb[1]) + 0.0722 * f32::from(rgb[2]);
+        self.on_accent = if terang > 150.0 {
+            Color32::from_rgb(11, 20, 15)
+        } else {
+            Color32::WHITE
+        };
+        if self.dark {
+            self.bubble_out = campur(Color32::from_rgb(24, 26, 26), a, 0.38);
+            self.accent_dark = campur(self.chat_bg, a, 0.22);
+        } else {
+            self.bubble_out = campur(Color32::WHITE, a, 0.2);
+            self.accent_dark = campur(Color32::WHITE, a, 0.2);
+        }
+        self
+    }
+
+    /// Palet mode kaca: panel transparan, sorotan dan isian setengah tembus.
+    pub fn dengan_kaca(mut self, gelembung_kaca: bool) -> Self {
+        self.kaca = true;
+        let t = Color32::TRANSPARENT;
+        self.rail = t;
+        self.list_bg = t;
+        self.chat_bg = t;
+        self.header_bg = t;
+        self.composer_bg = t;
+        if self.dark {
+            self.row_hover = Color32::from_white_alpha(14);
+            self.row_selected = Color32::from_white_alpha(28);
+            self.input_bg = Color32::from_white_alpha(22);
+            self.pill_bg = Color32::from_black_alpha(90);
+            self.divider = Color32::from_white_alpha(24);
+        } else {
+            self.row_hover = Color32::from_black_alpha(10);
+            self.row_selected = Color32::from_black_alpha(20);
+            self.input_bg = Color32::from_white_alpha(150);
+            self.pill_bg = Color32::from_white_alpha(170);
+            self.divider = Color32::from_black_alpha(22);
+        }
+        if gelembung_kaca {
+            self.bubble_in = t;
+            self.bubble_out = t;
+        }
+        self
     }
 
     /// Latar kolom isian yang terletak di atas panel daftar (kolom cari,
     /// kotak kode). Di tema terang panelnya putih, jadi kolomnya abu-abu muda
     /// seperti WhatsApp; di tema gelap sama dengan `input_bg`.
     pub fn isian(&self) -> Color32 {
-        if self.dark { self.input_bg } else { self.rail }
+        if self.dark || self.kaca {
+            self.input_bg
+        } else {
+            self.rail
+        }
     }
 
     /// Latar ikon rel yang sedang aktif. Di tema terang rel sendiri sudah
     /// abu-abu muda, jadi latarnya sedikit lebih gelap supaya terlihat.
     pub fn rel_aktif(&self) -> Color32 {
-        if self.dark {
+        if self.kaca || self.dark {
             self.row_selected
         } else {
             Color32::from_rgb(217, 219, 223)
@@ -103,7 +167,7 @@ impl Palette {
 
     /// Latar ikon rel saat kursor di atasnya.
     pub fn rel_hover(&self) -> Color32 {
-        if self.dark {
+        if self.kaca || self.dark {
             self.row_hover
         } else {
             Color32::from_rgb(229, 231, 234)
@@ -114,6 +178,31 @@ impl Palette {
     pub fn pita(&self) -> Color32 {
         if self.dark { self.chat_bg } else { self.rail }
     }
+}
+
+/// Warna aksen bawaan (hijau WhatsApp).
+pub const AKSEN_BAWAAN: [u8; 3] = [33, 192, 99];
+
+static AKSEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
+    ((AKSEN_BAWAAN[0] as u32) << 16) | ((AKSEN_BAWAAN[1] as u32) << 8) | AKSEN_BAWAAN[2] as u32,
+);
+
+/// Warna aksen yang dipakai [`Palette::of`].
+pub fn aksen() -> [u8; 3] {
+    let v = AKSEN.load(std::sync::atomic::Ordering::Relaxed);
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
+/// Mengganti warna aksen; panggil [`terapkan_gaya`] sesudahnya.
+pub fn set_aksen(rgb: [u8; 3]) {
+    let v = (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
+    AKSEN.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Campuran dua warna (t = 0 → a, t = 1 → b).
+pub fn campur(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
 /// Keluarga font untuk judul (semibold). Selalu terdaftar; bila font
@@ -345,9 +434,14 @@ pub fn job_teks(teks: &str, font: FontId, warna: Color32, lebar: f32) -> egui::t
 /// Dipanggil sekali saat aplikasi dibuat.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
+    terapkan_gaya(ctx);
+}
+
+/// Menerapkan warna palet (termasuk aksen) ke gaya egui kedua tema.
+pub fn terapkan_gaya(ctx: &egui::Context) {
     for (theme, pal) in [
-        (egui::Theme::Dark, Palette::DARK),
-        (egui::Theme::Light, Palette::LIGHT),
+        (egui::Theme::Dark, Palette::of(true)),
+        (egui::Theme::Light, Palette::of(false)),
     ] {
         ctx.style_mut_of(theme, |style| {
             style.text_styles.insert(TextStyle::Body, font(14.5));
@@ -507,6 +601,32 @@ pub fn paint_doodles(painter: &egui::Painter, rect: egui::Rect, color: Color32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aksen_mewarnai_palet_dan_kaca_membuat_panel_transparan() {
+        let hijau = Palette::DARK.dengan_aksen(AKSEN_BAWAAN);
+        assert_eq!(
+            hijau.bubble_out,
+            Palette::DARK.bubble_out,
+            "hijau bawaan tidak berubah"
+        );
+        let ungu = Palette::DARK.dengan_aksen([139, 92, 246]);
+        assert_eq!(ungu.accent, Color32::from_rgb(139, 92, 246));
+        assert_ne!(ungu.bubble_out, Palette::DARK.bubble_out);
+        assert_eq!(ungu.on_accent, Color32::WHITE, "teks putih di atas ungu");
+        let kaca = Palette::LIGHT.dengan_kaca(true);
+        assert!(kaca.kaca);
+        assert_eq!(kaca.list_bg, Color32::TRANSPARENT);
+        assert_eq!(kaca.bubble_in, Color32::TRANSPARENT);
+        assert_eq!(
+            Palette::LIGHT.dengan_kaca(false).bubble_in,
+            Palette::LIGHT.bubble_in
+        );
+        assert_eq!(
+            campur(Color32::BLACK, Color32::WHITE, 0.5),
+            Color32::from_rgb(128, 128, 128)
+        );
+    }
 
     #[test]
     fn emoji_dipisah_dari_teks_biasa() {

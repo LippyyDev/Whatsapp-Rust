@@ -5,7 +5,9 @@ use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense, pos2, 
 use crate::avatar::AvatarView;
 use crate::ikon_fluent as ikon;
 use crate::model::format_nomor;
-use crate::pengaturan::{KategoriPrivasi, NilaiPrivasi, PengaturanLokal, ProfilSaya, Tema};
+use crate::pengaturan::{
+    Aksen, GRADIEN, Kaca, KategoriPrivasi, Latar, NilaiPrivasi, PengaturanLokal, ProfilSaya, Tema,
+};
 use crate::theme::{self, Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -13,6 +15,7 @@ pub enum BagianPengaturan {
     #[default]
     Profil,
     Privasi,
+    Tampilan,
     Chat,
     Notifikasi,
     Penyimpanan,
@@ -29,12 +32,14 @@ pub enum AksiPengaturan {
     Privasi(KategoriPrivasi, NilaiPrivasi),
     /// Pengaturan lokal berubah (simpan ke berkas).
     LokalBerubah,
+    /// Pilih gambar wallpaper sendiri.
+    PilihGambarLatar,
     BukaFolderData,
     HapusMedia,
     Keluar,
 }
 
-const BAGIAN: [(BagianPengaturan, char, &str, &str); 5] = [
+const BAGIAN: [(BagianPengaturan, char, &str, &str); 6] = [
     (
         BagianPengaturan::Privasi,
         ikon::KUNCI,
@@ -42,11 +47,12 @@ const BAGIAN: [(BagianPengaturan, char, &str, &str); 5] = [
         "Terakhir dilihat, foto profil, centang biru",
     ),
     (
-        BagianPengaturan::Chat,
+        BagianPengaturan::Tampilan,
         ikon::TEMA,
-        "Chat",
-        "Tema, unduh otomatis",
+        "Tampilan",
+        "Tema, warna, wallpaper, Liquid Glass",
     ),
+    (BagianPengaturan::Chat, ikon::CHAT, "Chat", "Unduh otomatis"),
     (
         BagianPengaturan::Notifikasi,
         ikon::LONCENG,
@@ -231,6 +237,8 @@ pub struct DataPanel<'a> {
     pub folder_data: Option<&'a std::path::Path>,
     pub ukuran_media: u64,
     pub online: bool,
+    /// Mode Liquid Glass bisa dipakai di perangkat ini, atau galatnya.
+    pub kaca_tersedia: Result<(), String>,
 }
 
 pub fn panel(
@@ -326,18 +334,13 @@ pub fn panel(
                     ui.add_space(6.0);
                     ui.label(RichText::new("Perubahan disimpan di akun WhatsApp Anda dan berlaku juga di ponsel.").size(12.5).color(pal.text_secondary));
                 }
+                BagianPengaturan::Tampilan => {
+                    if let Some(a) = tampilan(ui, pal, d.lokal, &d.kaca_tersedia) {
+                        aksi = Some(a);
+                    }
+                }
                 BagianPengaturan::Chat => {
                     judul_panel(ui, pal, "Chat");
-                    kartu(ui, pal, |ui| {
-                        ui.label(RichText::new("Tema").size(14.5).color(pal.text));
-                        for t in [Tema::Sistem, Tema::Terang, Tema::Gelap] {
-                            if ui.radio(d.lokal.tema == t, t.label()).clicked() && d.lokal.tema != t {
-                                d.lokal.tema = t;
-                                aksi = Some(AksiPengaturan::LokalBerubah);
-                            }
-                        }
-                    });
-                    ui.add_space(10.0);
                     kartu(ui, pal, |ui| {
                         if ui.checkbox(&mut d.lokal.unduh_otomatis, "Unduh foto dan stiker otomatis").changed() {
                             aksi = Some(AksiPengaturan::LokalBerubah);
@@ -423,4 +426,379 @@ pub fn panel(
         });
     });
     aksi
+}
+
+/// Penggeser bernilai pecahan dengan label kiri-kanan; `true` bila nilainya
+/// berubah dan pengguna selesai menggeser (saatnya disimpan).
+fn penggeser(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    judul: &str,
+    ket: &str,
+    nilai: &mut f32,
+    rentang: std::ops::RangeInclusive<f32>,
+    format: impl Fn(f32) -> String,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(judul).size(14.0).color(pal.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(format(*nilai)).size(13.0).color(pal.accent));
+        });
+    });
+    if !ket.is_empty() {
+        ui.label(RichText::new(ket).size(12.0).color(pal.text_secondary));
+    }
+    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(120.0);
+    let resp = ui.add(egui::Slider::new(nilai, rentang).show_value(false));
+    ui.add_space(8.0);
+    resp.drag_stopped() || (resp.changed() && !resp.dragged())
+}
+
+/// Halaman Tampilan: tema, warna aksen, ukuran, wallpaper, Liquid Glass.
+fn tampilan(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    l: &mut PengaturanLokal,
+    kaca_tersedia: &Result<(), String>,
+) -> Option<AksiPengaturan> {
+    let mut aksi = None;
+    let mut ubah = false;
+    judul_panel(ui, pal, "Tampilan");
+
+    // Tema.
+    kartu(ui, pal, |ui| {
+        ui.label(RichText::new("Tema").size(14.5).color(pal.text));
+        ui.horizontal(|ui| {
+            for t in [Tema::Sistem, Tema::Terang, Tema::Gelap] {
+                if ui.radio(l.tema == t, t.label()).clicked() && l.tema != t {
+                    l.tema = t;
+                    ubah = true;
+                }
+            }
+        });
+    });
+    ui.add_space(10.0);
+
+    // Warna aksen: lingkaran berwarna, yang terpilih bercincin.
+    kartu(ui, pal, |ui| {
+        ui.label(RichText::new("Warna aksen").size(14.5).color(pal.text));
+        ui.label(
+            RichText::new("Tombol, tanda baca, sorotan, dan gelembung pesan keluar.")
+                .size(12.0)
+                .color(pal.text_secondary),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for a in Aksen::SEMUA {
+                let [r, g, b] = a.rgb();
+                let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                let resp = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(a.label());
+                let c = rect.center();
+                ui.painter()
+                    .circle_filled(c, 15.0, Color32::from_rgb(r, g, b));
+                if l.aksen == a {
+                    ui.painter()
+                        .circle_stroke(c, 19.0, egui::Stroke::new(2.5, pal.text));
+                    crate::icons::check(ui.painter(), c, 14.0, Color32::WHITE);
+                }
+                if resp.clicked() && l.aksen != a {
+                    l.aksen = a;
+                    ubah = true;
+                }
+            }
+        });
+    });
+    ui.add_space(10.0);
+
+    // Ukuran tampilan.
+    kartu(ui, pal, |ui| {
+        ui.label(RichText::new("Ukuran tampilan").size(14.5).color(pal.text));
+        ui.label(
+            RichText::new("Memperbesar atau memperkecil seluruh teks dan tombol.")
+                .size(12.0)
+                .color(pal.text_secondary),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for n in [80u32, 90, 100, 110, 125, 150] {
+                let label = if n == 100 {
+                    "100% (bawaan)".to_owned()
+                } else {
+                    format!("{n}%")
+                };
+                if ui.selectable_label(l.skala == n, label).clicked() && l.skala != n {
+                    l.skala = n;
+                    ubah = true;
+                }
+            }
+        });
+    });
+    ui.add_space(10.0);
+
+    // Wallpaper.
+    kartu(ui, pal, |ui| {
+        ui.label(RichText::new("Wallpaper").size(14.5).color(pal.text));
+        ui.label(
+            RichText::new(
+                "Latar percakapan. Pada mode Liquid Glass, wallpaper ini yang dibiaskan kaca \
+                 (pola dan polos diganti gradien Aurora).",
+            )
+            .size(12.0)
+            .color(pal.text_secondary),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let mut pilihan: Vec<(Latar, String)> = vec![
+                (Latar::Pola, "Pola WhatsApp".into()),
+                (Latar::Polos, "Polos".into()),
+            ];
+            for (i, (nama, _)) in GRADIEN.iter().enumerate() {
+                pilihan.push((Latar::Gradien(i as u8), (*nama).to_owned()));
+            }
+            for (latar, nama) in pilihan {
+                if contoh_latar(ui, pal, latar, &nama, l.latar == latar).clicked()
+                    && l.latar != latar
+                {
+                    l.latar = latar;
+                    ubah = true;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui
+                .button(theme::label_ikon(
+                    ikon::KAMERA_GALERI,
+                    "Pilih gambar sendiri…",
+                    pal.text,
+                ))
+                .clicked()
+            {
+                aksi = Some(AksiPengaturan::PilihGambarLatar);
+            }
+            if let Some(g) = &l.gambar_latar {
+                let nama = g
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if ui
+                    .selectable_label(l.latar == Latar::Gambar, format!("Gambar: {nama}"))
+                    .clicked()
+                    && l.latar != Latar::Gambar
+                {
+                    l.latar = Latar::Gambar;
+                    ubah = true;
+                }
+            }
+        });
+    });
+    ui.add_space(10.0);
+
+    // Liquid Glass.
+    kartu(ui, pal, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Liquid Glass")
+                    .font(theme::font_semibold(16.0))
+                    .color(pal.text),
+            );
+            ui.label(RichText::new("beta").size(11.0).color(pal.accent));
+        });
+        ui.label(
+            RichText::new(
+                "Panel, header, kotak ketik, dan gelembung chat menjadi kaca cair yang \
+                 membiaskan wallpaper, seperti iOS 26. Memakai kartu grafis (wgpu).",
+            )
+            .size(12.0)
+            .color(pal.text_secondary),
+        );
+        ui.add_space(6.0);
+        let tersedia = kaca_tersedia.is_ok();
+        if let Err(e) = kaca_tersedia {
+            ui.label(
+                RichText::new(format!("Tidak tersedia di perangkat ini: {e}"))
+                    .size(12.5)
+                    .color(pal.danger),
+            );
+        }
+        ui.add_enabled_ui(tersedia, |ui| {
+            if ui
+                .checkbox(&mut l.kaca.aktif, "Aktifkan Liquid Glass")
+                .changed()
+            {
+                ubah = true;
+            }
+        });
+        if !(tersedia && l.kaca.aktif) {
+            return;
+        }
+        ui.add_space(8.0);
+        let k = &mut l.kaca;
+        let persen = |x: f32| format!("{:.0}%", x * 100.0);
+        ubah |= penggeser(
+            ui,
+            pal,
+            "Transparansi",
+            "Kiri: kaca jernih. Kanan: kaca berwarna pekat (teks lebih mudah dibaca).",
+            &mut k.transparansi,
+            0.0..=1.0,
+            persen,
+        );
+        ubah |= penggeser(
+            ui,
+            pal,
+            "Tingkat cair",
+            "Jarak saat kaca yang berdekatan mulai menyatu seperti cairan (0 = tidak menyatu).",
+            &mut k.cair,
+            0.0..=crate::pengaturan::CAIR_MAKS,
+            |x| format!("{x:.0} pt"),
+        );
+        ubah |= penggeser(
+            ui,
+            pal,
+            "Pembiasan",
+            "Lensa di tepi kaca.",
+            &mut k.pembiasan,
+            0.0..=2.0,
+            persen,
+        );
+        ubah |= penggeser(
+            ui,
+            pal,
+            "Keburaman",
+            "Seberapa buram wallpaper di balik kaca.",
+            &mut k.buram,
+            0.0..=2.0,
+            persen,
+        );
+        ubah |= penggeser(
+            ui,
+            pal,
+            "Dispersi warna",
+            "Pelangi tipis di tepi kaca.",
+            &mut k.dispersi,
+            0.0..=2.0,
+            persen,
+        );
+        ubah |= penggeser(
+            ui,
+            pal,
+            "Kilau tepi",
+            "Pantulan cahaya di pinggir kaca.",
+            &mut k.kilau,
+            0.0..=2.0,
+            persen,
+        );
+        ubah |= ui
+            .checkbox(&mut k.gelembung, "Gelembung chat dari kaca")
+            .changed();
+        ubah |= ui
+            .checkbox(&mut k.animasi, "Animasi pegas (tekan, muncul, menyatu)")
+            .changed();
+        ubah |= ui
+            .checkbox(&mut k.kontras, "Kontras tinggi (tepi lebih tegas)")
+            .changed();
+        ui.add_space(6.0);
+        if ui.button("Kembalikan bawaan").clicked() {
+            *k = Kaca {
+                aktif: true,
+                ..Kaca::default()
+            };
+            ubah = true;
+        }
+    });
+    ui.add_space(24.0);
+    if ubah && aksi.is_none() {
+        aksi = Some(AksiPengaturan::LokalBerubah);
+    }
+    aksi
+}
+
+/// Contoh kecil wallpaper yang bisa dipilih.
+fn contoh_latar(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    latar: Latar,
+    nama: &str,
+    terpilih: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(74.0, 74.0), Sense::click());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(nama);
+    let kotak = egui::Rect::from_min_size(rect.min, vec2(74.0, 54.0));
+    let p = ui.painter();
+    match latar {
+        Latar::Gradien(i) => {
+            let (_, w) = GRADIEN[usize::from(i).min(GRADIEN.len() - 1)];
+            let c = |x: [u8; 3]| Color32::from_rgb(x[0], x[1], x[2]);
+            let mut mesh = egui::Mesh::default();
+            for (pos, warna) in [
+                (kotak.left_top(), c(w[0])),
+                (kotak.right_top(), c(w[2])),
+                (kotak.right_bottom(), c(w[3])),
+                (kotak.left_bottom(), c(w[1])),
+            ] {
+                mesh.colored_vertex(pos, warna);
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            p.add(egui::Shape::mesh(mesh));
+        }
+        Latar::Pola => {
+            p.rect_filled(
+                kotak,
+                8.0,
+                if pal.dark {
+                    Palette::DARK.chat_bg
+                } else {
+                    Palette::LIGHT.chat_bg
+                },
+            );
+            theme::paint_doodles(
+                &ui.painter_at(kotak),
+                kotak,
+                if pal.dark {
+                    Palette::DARK.doodle
+                } else {
+                    Palette::LIGHT.doodle
+                },
+            );
+        }
+        _ => {
+            p.rect_filled(
+                kotak,
+                8.0,
+                if pal.dark {
+                    Palette::DARK.chat_bg
+                } else {
+                    Palette::LIGHT.chat_bg
+                },
+            );
+        }
+    }
+    let p = ui.painter();
+    p.rect_stroke(
+        kotak,
+        8.0,
+        egui::Stroke::new(
+            if terpilih { 2.5 } else { 1.0 },
+            if terpilih { pal.accent } else { pal.divider },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        pos2(kotak.center().x, kotak.bottom() + 10.0),
+        egui::Align2::CENTER_CENTER,
+        nama,
+        theme::font(11.5),
+        if terpilih {
+            pal.accent
+        } else {
+            pal.text_secondary
+        },
+    );
+    resp
 }

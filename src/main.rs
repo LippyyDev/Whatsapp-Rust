@@ -96,6 +96,10 @@ fn main() {
             });
             let mut app = RustWaApp::new(store, backend, galat);
             app.set_data_dir(dirs_app_root);
+            // Format layar wgpu untuk mode Liquid Glass.
+            if let Some(rs) = &cc.wgpu_render_state {
+                app.set_format_layar(rs.target_format);
+            }
             Ok(Box::new(app))
         }),
     );
