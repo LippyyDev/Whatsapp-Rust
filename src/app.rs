@@ -26,7 +26,7 @@ use crate::icons;
 use crate::ikon_fluent as ikon;
 use crate::layar_pengaturan::{self, AksiPengaturan, BagianPengaturan};
 use crate::media::{HasilMedia, KunciMedia, MediaSlot, MediaView};
-use crate::model::{AksiChat, Balasan, ChatKind, ChatMessage, ChatSummary};
+use crate::model::{AksiChat, Balasan, ChatKind, ChatMessage, ChatSummary, JenisMedia};
 use crate::panel_info::{self, AksiPanel, PanelKanan};
 use crate::qr::{QrModules, ZONA_TENANG};
 use crate::state::{AppState, ChatFilter, Effect, Phase};
@@ -138,6 +138,16 @@ pub struct RustWaApp {
     dialog_polling: Option<DialogPolling>,
     /// Toast yang sedang tampil dan sejak kapan.
     toast: Option<(String, Instant)>,
+    /// Penampil lampiran layar penuh yang sedang terbuka.
+    penampil: Option<crate::penampil::Penampil>,
+    /// Keluaran suara, dibuka saat pertama kali memutar sesuatu.
+    suara: Option<crate::pemutar::Suara>,
+    /// Pesan suara/audio yang sedang aktif di pemutar gelembung.
+    audio: Option<AudioAktif>,
+    /// Kecepatan putar pesan suara (1×, 1,5×, 2×), berlaku untuk semua.
+    kecepatan_audio: f32,
+    /// Hasil dialog "Simpan sebagai…" yang sedang terbuka.
+    simpan: Option<std::sync::mpsc::Receiver<Option<Result<PathBuf, String>>>>,
     /// Hasil ekspor chat yang sedang berjalan (dialog simpan berkas).
     ekspor: Option<std::sync::mpsc::Receiver<Option<Result<PathBuf, String>>>>,
     /// Mode tautkan dengan nomor telepon: isian nomornya dan apakah kode
@@ -179,6 +189,18 @@ impl DialogPolling {
     pub fn bisa_dikirim(&self) -> bool {
         !self.pertanyaan.trim().is_empty() && (2..=12).contains(&self.pilihan_sah().len())
     }
+}
+
+/// Pesan suara/audio yang sedang aktif: suara hasil dekodenya (setelah
+/// diunduh) dan gelombangnya.
+struct AudioAktif {
+    msg: ChatMessage,
+    pcm: Option<Arc<crate::pemutar::Pcm>>,
+    rx: Option<std::sync::mpsc::Receiver<Result<crate::pemutar::Pcm, String>>>,
+    gelombang: Vec<f32>,
+    /// Mulai memutar dari posisi ini (0..1) begitu suaranya siap.
+    mulai: Option<f32>,
+    galat: Option<String>,
 }
 
 /// Aksi chat yang perlu dikonfirmasi dulu.
@@ -283,6 +305,11 @@ impl RustWaApp {
             tautan_nomor: None,
             ekspor: None,
             toast: None,
+            penampil: None,
+            suara: None,
+            audio: None,
+            kecepatan_audio: 1.0,
+            simpan: None,
         };
         app.reload_from_store();
         if let Some(error) = startup_error {
@@ -957,6 +984,377 @@ impl RustWaApp {
         });
     }
 
+    /// Membuka keluaran suara bila belum; galatnya dilaporkan sekali.
+    fn pastikan_suara(&mut self) -> bool {
+        if self.suara.is_none() {
+            match crate::pemutar::Suara::buka() {
+                Ok(s) => self.suara = Some(s),
+                Err(e) => {
+                    self.state.apply(BackendEvent::Notice(format!(
+                        "Suara tidak bisa diputar: {e}"
+                    )));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Klik putar/jeda pada pesan suara/audio.
+    fn putar_audio(&mut self, msg: ChatMessage) {
+        if let Some(a) = &mut self.audio
+            && a.msg.id == msg.id
+            && a.msg.chat_id == msg.chat_id
+        {
+            match (&self.suara, &a.pcm) {
+                (Some(s), Some(pcm)) => {
+                    let mut p = s.kunci();
+                    if p.pcm.as_ref().is_some_and(|x| Arc::ptr_eq(x, pcm)) {
+                        p.main = !p.main;
+                        p.selesai = false;
+                        p.kecepatan = self.kecepatan_audio;
+                    } else {
+                        drop(p);
+                        s.putar(pcm.clone(), 0.0);
+                        s.kunci().kecepatan = self.kecepatan_audio;
+                    }
+                    return;
+                }
+                _ if a.galat.is_none() => return, // masih dimuat
+                _ => {}
+            }
+            // Gagal sebelumnya: coba lagi dari awal.
+            let kunci = (msg.chat_id.clone(), msg.id.clone());
+            if matches!(self.media.get(&kunci), Some(MediaSlot::Gagal(_))) {
+                self.media.remove(&kunci);
+            }
+        }
+        if let Some(s) = &self.suara {
+            s.henti();
+        }
+        self.audio = Some(AudioAktif {
+            msg,
+            pcm: None,
+            rx: None,
+            gelombang: Vec::new(),
+            mulai: Some(0.0),
+            galat: None,
+        });
+    }
+
+    /// Klik pada gelombang suara: lompat ke posisi itu.
+    fn cari_audio(&mut self, msg: ChatMessage, f: f32) {
+        let aktif = self
+            .audio
+            .as_ref()
+            .is_some_and(|a| a.msg.id == msg.id && a.msg.chat_id == msg.chat_id);
+        if !aktif {
+            self.putar_audio(msg);
+            if let Some(a) = &mut self.audio {
+                a.mulai = Some(f);
+            }
+            return;
+        }
+        let Some(a) = &mut self.audio else {
+            return;
+        };
+        match (&self.suara, &a.pcm) {
+            (Some(s), Some(pcm)) => {
+                let mut p = s.kunci();
+                if !p.pcm.as_ref().is_some_and(|x| Arc::ptr_eq(x, pcm)) {
+                    drop(p);
+                    s.putar(pcm.clone(), f64::from(f) * pcm.durasi());
+                    s.kunci().kecepatan = self.kecepatan_audio;
+                } else {
+                    p.posisi = f64::from(f) * pcm.frame() as f64;
+                    p.selesai = false;
+                }
+            }
+            _ => a.mulai = Some(f),
+        }
+    }
+
+    /// Setiap frame: unduh lalu dekode pesan suara yang aktif, dan mulai
+    /// memutarnya begitu siap.
+    fn siapkan_audio(&mut self, ctx: &egui::Context) {
+        let Some(mut a) = self.audio.take() else {
+            return;
+        };
+        let kunci = (a.msg.chat_id.clone(), a.msg.id.clone());
+        if a.pcm.is_none() && a.rx.is_none() && a.galat.is_none() {
+            match self.media.get(&kunci) {
+                Some(MediaSlot::Berkas(path)) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let path = path.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::pemutar::dekode_audio(
+                            &path,
+                            crate::pemutar::MAKS_SAMPEL,
+                        ));
+                    });
+                    a.rx = Some(rx);
+                }
+                Some(MediaSlot::Gagal(e)) => a.galat = Some(e.clone()),
+                Some(MediaSlot::Menunggu) => {}
+                _ => {
+                    self.media.insert(kunci.clone(), MediaSlot::Menunggu);
+                    self.command(Command::UnduhMedia {
+                        chat_id: kunci.0.clone(),
+                        msg_id: kunci.1.clone(),
+                        buka: false,
+                    });
+                }
+            }
+        }
+        if let Some(rx) = &a.rx {
+            match rx.try_recv() {
+                Ok(Ok(pcm)) => {
+                    a.rx = None;
+                    a.gelombang = crate::pemutar::gelombang(&pcm, 64);
+                    if pcm.terpotong {
+                        self.state.apply(BackendEvent::Kabar(
+                            "Audio sangat panjang: hanya bagian awalnya yang diputar".into(),
+                        ));
+                    }
+                    let pcm = Arc::new(pcm);
+                    a.pcm = Some(pcm.clone());
+                    if let Some(f) = a.mulai.take()
+                        && self.pastikan_suara()
+                        && let Some(s) = &self.suara
+                    {
+                        s.putar(pcm.clone(), f64::from(f) * pcm.durasi());
+                        s.kunci().kecepatan = self.kecepatan_audio;
+                    }
+                }
+                Ok(Err(e)) => {
+                    a.rx = None;
+                    a.galat = Some(e);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(40));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    a.rx = None;
+                    a.galat = Some("dekode suara terhenti".into());
+                }
+            }
+        }
+        if a.pcm.is_none() && a.galat.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        self.audio = Some(a);
+    }
+
+    /// Keadaan pemutar pesan suara untuk gelembung.
+    fn status_audio(&self) -> Option<crate::media::StatusAudio> {
+        let a = self.audio.as_ref()?;
+        let (detik, main) = match (&self.suara, &a.pcm) {
+            (Some(s), Some(pcm)) => {
+                let p = s.kunci();
+                if p.pcm.as_ref().is_some_and(|x| Arc::ptr_eq(x, pcm)) {
+                    (p.detik(), p.main)
+                } else {
+                    (0.0, false)
+                }
+            }
+            _ => (0.0, false),
+        };
+        Some(crate::media::StatusAudio {
+            kunci: (a.msg.chat_id.clone(), a.msg.id.clone()),
+            detik,
+            durasi: a.pcm.as_ref().map_or(0.0, |p| p.durasi()),
+            main,
+            memuat: a.pcm.is_none() && a.galat.is_none(),
+            kecepatan: self.kecepatan_audio,
+            gelombang: a.gelombang.clone(),
+            galat: a.galat.clone(),
+        })
+    }
+
+    /// Membuka penampil untuk pesan di chat yang terbuka (pratinjau dan uji).
+    pub fn lihat_media_id(&mut self, msg_id: &str) {
+        let msg = self
+            .state
+            .open
+            .as_ref()
+            .and_then(|o| o.messages.iter().find(|m| m.id == msg_id))
+            .cloned();
+        if let Some(m) = msg {
+            self.lihat_media(m);
+        }
+    }
+
+    /// Membuka penampil layar penuh untuk foto, video, atau dokumen.
+    pub fn lihat_media(&mut self, msg: ChatMessage) {
+        let jenis = msg.media.as_deref().map(|m| m.jenis);
+        let galeri = matches!(
+            jenis,
+            Some(JenisMedia::Gambar | JenisMedia::Video | JenisMedia::Gif)
+        );
+        // Status tidak punya galeri (tiap pembaruan dibuka sendiri-sendiri).
+        let daftar = if galeri && msg.chat_id != crate::model::STATUS_JID {
+            let mut d: Vec<ChatMessage> = lock_store(&self.store)
+                .pesan_media(&msg.chat_id, 500)
+                .map(|r| r.0)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| {
+                    m.media.as_deref().is_some_and(|x| {
+                        matches!(
+                            x.jenis,
+                            JenisMedia::Gambar | JenisMedia::Video | JenisMedia::Gif
+                        )
+                    })
+                })
+                .collect();
+            d.reverse();
+            if !d.iter().any(|m| m.id == msg.id) {
+                d.push(msg.clone());
+            }
+            d
+        } else {
+            Vec::new()
+        };
+        self.tutup_penampil();
+        // Video memakai keluaran suara yang sama dengan pesan suara.
+        if matches!(jenis, Some(JenisMedia::Video | JenisMedia::Gif)) {
+            if let Some(s) = &self.suara {
+                s.henti();
+            }
+            self.audio = None;
+            self.pastikan_suara();
+        }
+        self.penampil = Some(crate::penampil::Penampil {
+            msg,
+            isi: crate::penampil::IsiPenampil::Memuat,
+            daftar,
+        });
+        self.siapkan_penampil();
+    }
+
+    /// Mengisi penampil begitu berkasnya ada (meminta unduhan bila belum).
+    fn siapkan_penampil(&mut self) {
+        let Some(mut p) = self.penampil.take() else {
+            return;
+        };
+        if p.isi.memuat() {
+            let kunci = (p.msg.chat_id.clone(), p.msg.id.clone());
+            match self.media.get(&kunci) {
+                Some(MediaSlot::Gambar {
+                    tekstur, berkas, ..
+                }) => {
+                    p.isi = crate::penampil::siapkan(&p.msg, berkas.clone(), Some(tekstur.clone()));
+                }
+                Some(MediaSlot::Berkas(b)) => {
+                    p.isi = crate::penampil::siapkan(&p.msg, b.clone(), None);
+                    // Video langsung diputar, seperti WhatsApp Desktop.
+                    if let crate::penampil::IsiPenampil::Video(v) = &mut p.isi {
+                        v.putar(self.suara.as_ref());
+                    }
+                }
+                Some(MediaSlot::Gagal(e)) => p.isi = crate::penampil::IsiPenampil::Gagal(e.clone()),
+                Some(MediaSlot::Menunggu) => {}
+                None => {
+                    self.media.insert(kunci.clone(), MediaSlot::Menunggu);
+                    self.command(Command::UnduhMedia {
+                        chat_id: kunci.0,
+                        msg_id: kunci.1,
+                        buka: false,
+                    });
+                }
+            }
+        }
+        self.penampil = Some(p);
+    }
+
+    fn tutup_penampil(&mut self) {
+        if let Some(p) = self.penampil.take()
+            && matches!(p.isi, crate::penampil::IsiPenampil::Video(_))
+            && let Some(s) = &self.suara
+        {
+            s.henti();
+        }
+    }
+
+    /// Berkas lampiran yang sedang ditampilkan penampil.
+    fn berkas_penampil(&self) -> Option<PathBuf> {
+        let p = self.penampil.as_ref()?;
+        match self.media.get(&(p.msg.chat_id.clone(), p.msg.id.clone()))? {
+            MediaSlot::Gambar { berkas, .. } | MediaSlot::Berkas(berkas) => Some(berkas.clone()),
+            _ => None,
+        }
+    }
+
+    fn jalankan_aksi_penampil(&mut self, ctx: &egui::Context, aksi: crate::penampil::AksiPenampil) {
+        use crate::penampil::AksiPenampil as A;
+        match aksi {
+            A::Tutup => self.tutup_penampil(),
+            A::Ke(m) => self.lihat_media(*m),
+            A::BukaLuar => {
+                if let Some(b) = self.berkas_penampil() {
+                    buka_folder(&b);
+                }
+            }
+            A::Simpan => {
+                let (Some(b), Some(p)) = (self.berkas_penampil(), &self.penampil) else {
+                    return;
+                };
+                if self.simpan.is_some() {
+                    return;
+                }
+                let ext = b
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("bin")
+                    .to_owned();
+                let nama = p
+                    .msg
+                    .media
+                    .as_deref()
+                    .and_then(|m| m.nama.clone())
+                    .filter(|n| n.contains('.'))
+                    .unwrap_or_else(|| format!("RustWA-{}.{ext}", p.msg.id));
+                let nama = crate::model::nama_berkas_aman(&nama);
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.simpan = Some(rx);
+                std::thread::spawn(move || {
+                    let hasil = rfd::FileDialog::new()
+                        .set_title("Simpan sebagai")
+                        .set_file_name(&nama)
+                        .save_file()
+                        .map(|tujuan| {
+                            std::fs::copy(&b, &tujuan)
+                                .map(|_| tujuan)
+                                .map_err(|e| e.to_string())
+                        });
+                    let _ = tx.send(hasil);
+                });
+            }
+            A::LihatDiChat => {
+                if let Some(p) = &self.penampil {
+                    let m = p.msg.clone();
+                    self.tutup_penampil();
+                    self.lompat_ke_pesan(&m);
+                }
+            }
+            A::Teruskan => {
+                if let Some(p) = &self.penampil {
+                    let m = p.msg.clone();
+                    self.tutup_penampil();
+                    self.jalankan_aksi_pesan(ctx, AksiPesan::Teruskan(vec![m]));
+                }
+            }
+            A::CobaLagi => {
+                if let Some(p) = &mut self.penampil {
+                    let kunci = (p.msg.chat_id.clone(), p.msg.id.clone());
+                    self.media.remove(&kunci);
+                    p.isi = crate::penampil::IsiPenampil::Memuat;
+                }
+                self.siapkan_penampil();
+            }
+        }
+    }
+
     /// Toast di bawah tengah jendela, seperti WhatsApp Desktop; hilang
     /// sendiri setelah beberapa detik.
     fn gambar_toast(&mut self, ctx: &egui::Context) {
@@ -1481,6 +1879,19 @@ impl RustWaApp {
     /// Menjalankan pilihan dari menu sebuah pesan.
     pub fn jalankan_aksi_pesan(&mut self, ctx: &egui::Context, aksi: AksiPesan) {
         match aksi {
+            AksiPesan::Lihat(m) => self.lihat_media(m),
+            AksiPesan::PutarAudio(m) => self.putar_audio(m),
+            AksiPesan::CariAudio(m, f) => self.cari_audio(m, f),
+            AksiPesan::KecepatanAudio => {
+                self.kecepatan_audio = match self.kecepatan_audio {
+                    k if k < 1.25 => 1.5,
+                    k if k < 1.75 => 2.0,
+                    _ => 1.0,
+                };
+                if let Some(s) = &self.suara {
+                    s.kunci().kecepatan = self.kecepatan_audio;
+                }
+            }
             AksiPesan::PilihPolling(m, pilihan) => {
                 // Tampilkan pilihan sendiri langsung; server menyusul.
                 if let Some(open) = &mut self.state.open
@@ -1859,6 +2270,35 @@ impl RustWaApp {
             _ => {}
         }
         let pal = Palette::of(ui.visuals().dark_mode);
+        self.siapkan_audio(ui.ctx());
+        self.siapkan_penampil();
+        if let Some(rx) = &self.simpan {
+            match rx.try_recv() {
+                Ok(hasil) => {
+                    self.simpan = None;
+                    match hasil {
+                        Some(Ok(path)) => {
+                            self.state.apply(BackendEvent::Kabar(format!(
+                                "Disimpan ke {}",
+                                path.display()
+                            )));
+                        }
+                        Some(Err(e)) => {
+                            self.state
+                                .apply(BackendEvent::Notice(format!("Gagal menyimpan: {e}")));
+                        }
+                        None => {}
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.simpan = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+            }
+        }
+        if self.penampil.as_ref().is_some_and(|p| p.isi.memuat()) {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
         // Peta foto dipinjam ke tampilan selama frame ini; permintaan foto yang
         // belum ada dikumpulkan lalu dikirim ke backend sesudahnya.
         let avatars = std::mem::take(&mut self.avatars);
@@ -1869,12 +2309,18 @@ impl RustWaApp {
         let aksi_pesan = RefCell::new(None);
         let dipilih = self.dipilih.clone();
         let names_view = self.state.names.clone();
+        let status_audio = self.status_audio();
+        if status_audio.as_ref().is_some_and(|s| s.main) {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        let mut aksi_penampil = None;
         {
             let media_view = MediaView {
                 slots: &media,
                 thumbs: &thumbs,
                 minta: &minta_media,
                 otomatis: self.lokal.unduh_otomatis,
+                audio: status_audio.as_ref(),
             };
             let view = AvatarView {
                 slots: &avatars,
@@ -1889,13 +2335,38 @@ impl RustWaApp {
             } else {
                 self.pairing_screen(ui, &pal);
             }
+            if let Some(mut p) = self.penampil.take() {
+                // Kotak ketik tidak boleh ikut menerima tombol (spasi, panah).
+                ui.ctx().memory_mut(|m| {
+                    if let Some(f) = m.focused() {
+                        m.surrender_focus(f);
+                    }
+                });
+                let judul_pengirim = if p.msg.from_me {
+                    "Anda".to_owned()
+                } else if p.msg.chat_id.ends_with("@g.us") {
+                    crate::model::display_sender(&p.msg, &self.state.names)
+                } else {
+                    self.state.title_of(&p.msg.chat_id, ChatKind::Direct)
+                };
+                let data = crate::penampil::DataPenampil {
+                    judul_pengirim,
+                    offset: format::local_offset_secs(),
+                    suara: self.suara.as_ref(),
+                };
+                aksi_penampil = crate::penampil::tampil(ui.ctx(), &pal, &view, &mut p, &data);
+                self.penampil = Some(p);
+            }
         }
         self.avatars = avatars;
+        self.media = media;
+        self.thumbs = thumbs;
+        if let Some(aksi) = aksi_penampil {
+            self.jalankan_aksi_penampil(ui.ctx(), aksi);
+        }
         if let Some(aksi) = aksi_pesan.into_inner() {
             self.jalankan_aksi_pesan(ui.ctx(), aksi);
         }
-        self.media = media;
-        self.thumbs = thumbs;
         for (chat_id, msg_id, buka) in minta_media.into_inner() {
             let kunci = (chat_id.clone(), msg_id.clone());
             match self.media.get(&kunci) {
@@ -4717,6 +5188,162 @@ mod tests {
             ada(&teks, "2 orang memilih"),
             "pilihan sendiri langsung tampil"
         );
+    }
+
+    fn lampiran_uji(
+        app: &mut RustWaApp,
+        id: &str,
+        jenis: JenisMedia,
+        nama: Option<&str>,
+    ) -> ChatMessage {
+        let mut m = pesan("62811@s.whatsapp.net", id, 500, "", false);
+        m.media = Some(Box::new(crate::model::InfoMedia {
+            jenis,
+            nama: nama.map(str::to_owned),
+            detik: 1,
+            ..Default::default()
+        }));
+        lock_store(&app.store)
+            .insert_message(&NewMessage {
+                message: m.clone(),
+                kind: ChatKind::Direct,
+                read: true,
+                media_proto: None,
+            })
+            .unwrap();
+        app.reload_from_store();
+        m
+    }
+
+    fn data_uji(nama: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(nama)
+    }
+
+    #[test]
+    fn penampil_menunggu_unduhan_lalu_membuka_pdf() {
+        let mut app = app_online_dengan_data();
+        let m = lampiran_uji(&mut app, "d1", JenisMedia::Dokumen, Some("laporan.pdf"));
+        app.open_chat_by_id("62811@s.whatsapp.net");
+        app.lihat_media(m.clone());
+        let p = app.penampil.as_ref().unwrap();
+        assert!(p.isi.memuat());
+        assert!(p.daftar.is_empty(), "dokumen tanpa galeri");
+        assert!(
+            matches!(
+                app.media.get(&(m.chat_id.clone(), m.id.clone())),
+                Some(MediaSlot::Menunggu)
+            ),
+            "unduhan diminta"
+        );
+        let ctx = egui::Context::default();
+        app.terima_media(
+            &ctx,
+            m.chat_id.clone(),
+            m.id.clone(),
+            HasilMedia::Berkas(data_uji("dokumen.pdf")),
+        );
+        // Area di atas aplikasi baru tampil setelah frame pertama mengukurnya.
+        let ctx_ui = egui::Context::default();
+        RustWaApp::setup(&ctx_ui);
+        let mut teks = Vec::new();
+        for _ in 0..2 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0)));
+            let mut output = ctx_ui.run_ui(raw, |ui| app.show(ui));
+            output.textures_delta.clear();
+            teks.clear();
+            for clipped in &output.shapes {
+                kumpulkan(&clipped.shape, &mut teks);
+            }
+        }
+        assert!(matches!(
+            app.penampil.as_ref().unwrap().isi,
+            crate::penampil::IsiPenampil::Pdf(_)
+        ));
+        assert!(ada(&teks, "2 halaman"), "{teks:?}");
+        app.jalankan_aksi_penampil(&ctx, crate::penampil::AksiPenampil::Tutup);
+        assert!(app.penampil.is_none());
+    }
+
+    #[test]
+    fn penampil_foto_punya_galeri_dan_bisa_pindah() {
+        let mut app = app_online_dengan_data();
+        let a = lampiran_uji(&mut app, "f1", JenisMedia::Gambar, None);
+        let mut b = pesan("62811@s.whatsapp.net", "f2", 600, "", false);
+        b.media = a.media.clone();
+        lock_store(&app.store)
+            .insert_message(&NewMessage {
+                message: b.clone(),
+                kind: ChatKind::Direct,
+                read: true,
+                media_proto: None,
+            })
+            .unwrap();
+        app.open_chat_by_id("62811@s.whatsapp.net");
+        app.lihat_media(a.clone());
+        let ids: Vec<_> = app
+            .penampil
+            .as_ref()
+            .unwrap()
+            .daftar
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        assert_eq!(ids, ["f1", "f2"], "lama ke baru");
+        let ctx = egui::Context::default();
+        app.jalankan_aksi_penampil(&ctx, crate::penampil::AksiPenampil::Ke(Box::new(b)));
+        assert_eq!(app.penampil.as_ref().unwrap().msg.id, "f2");
+        // Gagal diunduh: tampil galat, coba lagi meminta ulang.
+        app.terima_media(
+            &ctx,
+            a.chat_id.clone(),
+            "f2".into(),
+            HasilMedia::Gagal("putus".into()),
+        );
+        gambar_teks(&mut app);
+        assert!(matches!(
+            app.penampil.as_ref().unwrap().isi,
+            crate::penampil::IsiPenampil::Gagal(_)
+        ));
+        app.jalankan_aksi_penampil(&ctx, crate::penampil::AksiPenampil::CobaLagi);
+        assert!(app.penampil.as_ref().unwrap().isi.memuat());
+    }
+
+    #[test]
+    fn pesan_suara_diunduh_lalu_didekode_dengan_gelombang() {
+        let mut app = app_online_dengan_data();
+        let m = lampiran_uji(&mut app, "v1", JenisMedia::PesanSuara, None);
+        app.open_chat_by_id("62811@s.whatsapp.net");
+        app.putar_audio(m.clone());
+        gambar_teks(&mut app);
+        assert!(app.status_audio().unwrap().memuat);
+        assert!(matches!(
+            app.media.get(&(m.chat_id.clone(), m.id.clone())),
+            Some(MediaSlot::Menunggu)
+        ));
+        let ctx = egui::Context::default();
+        app.terima_media(
+            &ctx,
+            m.chat_id.clone(),
+            m.id.clone(),
+            HasilMedia::Berkas(data_uji("suara.ogg")),
+        );
+        let batas = Instant::now();
+        while app.audio.as_ref().unwrap().pcm.is_none() && batas.elapsed().as_secs() < 20 {
+            gambar_teks(&mut app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let st = app.status_audio().unwrap();
+        assert!(!st.memuat);
+        assert!((st.durasi - 1.0).abs() < 0.05);
+        assert_eq!(st.gelombang.len(), 64);
+        // Kecepatan berputar 1× → 1,5× → 2× → 1×.
+        for k in [1.5, 2.0, 1.0] {
+            app.jalankan_aksi_pesan(&ctx, AksiPesan::KecepatanAudio);
+            assert_eq!(app.kecepatan_audio, k);
+        }
     }
 
     #[test]

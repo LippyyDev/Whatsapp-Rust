@@ -277,6 +277,23 @@ pub struct MediaView<'a> {
     pub minta: &'a RefCell<Vec<(String, String, bool)>>,
     /// Foto dan stiker diunduh otomatis saat terlihat (pengaturan).
     pub otomatis: bool,
+    /// Pesan suara/audio yang sedang aktif di pemutar.
+    pub audio: Option<&'a StatusAudio>,
+}
+
+/// Keadaan pemutar pesan suara untuk digambar di gelembung.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StatusAudio {
+    pub kunci: KunciMedia,
+    pub detik: f64,
+    pub durasi: f64,
+    pub main: bool,
+    /// Sedang diunduh atau didekode.
+    pub memuat: bool,
+    pub kecepatan: f32,
+    /// Gelombang dari suara yang sudah didekode (0..1).
+    pub gelombang: Vec<f32>,
+    pub galat: Option<String>,
 }
 
 impl MediaView<'_> {

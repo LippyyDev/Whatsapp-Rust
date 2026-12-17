@@ -27,6 +27,8 @@ pub mod net;
 pub mod notifikasi;
 pub mod panel_info;
 pub mod paths;
+pub mod pemutar;
+pub mod penampil;
 pub mod pengaturan;
 pub mod qr;
 pub mod richtext;

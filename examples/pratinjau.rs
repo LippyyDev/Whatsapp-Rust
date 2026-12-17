@@ -40,6 +40,26 @@ fn png(gambar: &image::RgbaImage) -> Vec<u8> {
 }
 
 /// Stiker buatan: wajah tersenyum kuning dengan latar transparan.
+/// Halaman dokumen tiruan: kertas putih dengan judul dan baris teks abu-abu.
+fn halaman_contoh() -> image::RgbaImage {
+    let mut img = image::RgbaImage::from_pixel(240, 340, image::Rgba([255, 255, 255, 255]));
+    for y in 30..44 {
+        for x in 24..170 {
+            img.put_pixel(x, y, image::Rgba([40, 40, 40, 255]));
+        }
+    }
+    for baris in 0..14 {
+        let y0 = 70 + baris * 16;
+        let panjang = if baris % 4 == 3 { 120 } else { 190 };
+        for y in y0..y0 + 6 {
+            for x in 24..24 + panjang {
+                img.put_pixel(x, y, image::Rgba([170, 170, 170, 255]));
+            }
+        }
+    }
+    img
+}
+
 fn stiker() -> image::RgbaImage {
     image::RgbaImage::from_fn(256, 256, |x, y| {
         let (dx, dy) = (x as f32 - 128.0, y as f32 - 128.0);
@@ -321,6 +341,8 @@ fn data_contoh() -> SharedStore {
                 nama: Some("Laporan Proyek Q3.pdf".into()),
                 ukuran: 1_468_006,
                 detik: 12,
+                detail: Some("application/pdf".into()),
+                thumb: Some(png(&halaman_contoh())),
                 ..Default::default()
             },
         ),
@@ -334,6 +356,12 @@ fn data_contoh() -> SharedStore {
                 jenis: JenisMedia::PesanSuara,
                 detik: 23,
                 ukuran: 41_000,
+                // Gelombang 64 nilai seperti kiriman WhatsApp.
+                thumb: Some(
+                    (0..64u32)
+                        .map(|i| (20 + (i * 37 % 61) + if i % 9 < 4 { 30 } else { 0 }) as u8)
+                        .collect(),
+                ),
                 ..Default::default()
             },
         ),
@@ -756,6 +784,41 @@ fn main() -> eframe::Result {
                                 ],
                                 banyak: true,
                             }));
+                        }
+                        "foto" | "video" | "pdf" => {
+                            app.open_chat_by_id(RINA);
+                            let dir =
+                                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+                            let g = gradien(1600, 1200, [40, 120, 200], [240, 180, 90]);
+                            app.terima_media(
+                                &ctx,
+                                RINA.into(),
+                                "r1".into(),
+                                HasilMedia::Gambar {
+                                    lebar: g.width() as usize,
+                                    tinggi: g.height() as usize,
+                                    rgba: g.into_raw(),
+                                    berkas: "tidak-ada.jpg".into(),
+                                },
+                            );
+                            app.terima_media(
+                                &ctx,
+                                RINA.into(),
+                                "r4".into(),
+                                HasilMedia::Berkas(dir.join("video.mp4")),
+                            );
+                            app.terima_media(
+                                &ctx,
+                                RINA.into(),
+                                "r5".into(),
+                                HasilMedia::Berkas(dir.join("dokumen.pdf")),
+                            );
+                            let id = match other {
+                                "foto" => "r1",
+                                "video" => "r4",
+                                _ => "r5",
+                            };
+                            app.lihat_media_id(id);
                         }
                         "logout" => {
                             app.open_chat_by_id(BUDI);

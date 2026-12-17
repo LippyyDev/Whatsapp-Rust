@@ -40,6 +40,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 dirs = "7"
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+# Pemutar media di dalam aplikasi (semua Rust murni kecuali OpenH264, yang
+# dikompilasi dari sumbernya): dekode audio, Opus untuk pesan suara, H.264
+# untuk video MP4, render PDF, dan keluaran suara.
+symphonia = { version = "0.6", default-features = false, features = ["ogg", "isomp4", "aac", "mp3", "wav", "flac", "pcm", "vorbis"] }
+symphonia-opus = "0.1"
+cpal = "0.18"
+openh264 = "0.9"
+mp4 = "0.14"
+hayro = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 # Untuk mewarnai bilah judul jendela sesuai tema (DwmSetWindowAttribute).

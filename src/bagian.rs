@@ -595,12 +595,14 @@ pub fn penampil_status(
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if resp
-                    .on_hover_text("Klik untuk memutar di pemutar Windows")
-                    .clicked()
-                    && let Some(mv) = view.media
-                {
-                    mv.minta(STATUS_JID, &m.id, true);
+                if resp.on_hover_text("Klik untuk memutar").clicked() {
+                    match (view.aksi, view.media) {
+                        (Some(aksi), _) => {
+                            *aksi.borrow_mut() = Some(crate::chatview::AksiPesan::Lihat(m.clone()));
+                        }
+                        (None, Some(mv)) => mv.minta(STATUS_JID, &m.id, true),
+                        _ => {}
+                    }
                 }
             }
         }

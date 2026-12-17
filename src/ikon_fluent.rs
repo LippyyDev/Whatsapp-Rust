@@ -55,6 +55,13 @@ pub const PONSEL: char = '\u{F5E1}';
 pub const EKSPOR: char = '\u{E0C8}';
 pub const TEKS: char = '\u{ED64}';
 pub const PAPAN_KETIK: char = '\u{F4B9}';
+pub const ZOOM_MASUK: char = '\u{F8C5}';
+pub const ZOOM_KELUAR: char = '\u{F8C7}';
+pub const PANAH_KIRI: char = '\u{F2AB}';
+pub const PANAH_KANAN: char = '\u{F2B1}';
+pub const SIMPAN: char = '\u{F680}';
+pub const BUKA_LUAR: char = '\u{F583}';
+pub const PDF: char = '\u{F3AD}';
 
 // Gaya terisi (font fluent-filled.ttf).
 pub const CHAT_ISI: char = '\u{F287}';
@@ -64,6 +71,9 @@ pub const PUTAR: char = '\u{F610}';
 pub const SEMATKAN_ISI: char = '\u{F60C}';
 pub const BINTANG_ISI: char = '\u{F719}';
 pub const CENTANG_BULAT: char = '\u{F299}';
+pub const JEDA: char = '\u{F5AC}';
+pub const MIKROFON_ISI: char = '\u{E808}';
+pub const HEADPHONE: char = '\u{F476}';
 
 /// Semua ikon: (nama, karakter, gaya terisi?). Dipakai uji.
 pub const SEMUA: &[(&str, char, bool)] = &[
@@ -121,6 +131,13 @@ pub const SEMUA: &[(&str, char, bool)] = &[
     ("EKSPOR", EKSPOR, false),
     ("TEKS", TEKS, false),
     ("PAPAN_KETIK", PAPAN_KETIK, false),
+    ("ZOOM_MASUK", ZOOM_MASUK, false),
+    ("ZOOM_KELUAR", ZOOM_KELUAR, false),
+    ("PANAH_KIRI", PANAH_KIRI, false),
+    ("PANAH_KANAN", PANAH_KANAN, false),
+    ("SIMPAN", SIMPAN, false),
+    ("BUKA_LUAR", BUKA_LUAR, false),
+    ("PDF", PDF, false),
     ("CHAT_ISI", CHAT_ISI, true),
     ("KIRIM", KIRIM, true),
     ("LOKASI", LOKASI, true),
@@ -128,4 +145,7 @@ pub const SEMUA: &[(&str, char, bool)] = &[
     ("SEMATKAN_ISI", SEMATKAN_ISI, true),
     ("BINTANG_ISI", BINTANG_ISI, true),
     ("CENTANG_BULAT", CENTANG_BULAT, true),
+    ("JEDA", JEDA, true),
+    ("MIKROFON_ISI", MIKROFON_ISI, true),
+    ("HEADPHONE", HEADPHONE, true),
 ];

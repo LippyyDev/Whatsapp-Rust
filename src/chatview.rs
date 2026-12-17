@@ -10,6 +10,7 @@ use eframe::egui::{
 use crate::avatar::AvatarView;
 use crate::format;
 use crate::icons;
+use crate::ikon_fluent as ikon;
 use crate::media::{self as lampiran, MediaSlot, MediaView};
 use crate::model::{
     ChatKind, ChatMessage, InfoMedia, JenisMedia, MessageStatus, NameBook, Quote, SENDER_SAYA,
@@ -18,6 +19,7 @@ use crate::model::{
 };
 use crate::richtext::{self, Potongan};
 use crate::theme::{self, Palette};
+use eframe::egui::Align2;
 
 /// Biru centang "dibaca" ala WhatsApp.
 pub const BIRU_CENTANG: Color32 = Color32::from_rgb(83, 189, 235);
@@ -324,7 +326,7 @@ fn centang_pilih(p: &egui::Painter, pal: &Palette, c: Pos2, terpilih: bool) {
 }
 
 /// Aksi dari menu sebuah pesan, dijalankan oleh aplikasi setelah frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AksiPesan {
     Balas(ChatMessage),
     /// Membalas pesan grup lewat chat pribadi dengan pengirimnya.
@@ -347,6 +349,14 @@ pub enum AksiPesan {
     HapusUntukSemua(ChatMessage),
     /// Kirim pilihan polling (seluruh pilihan sendiri; kosong = cabut).
     PilihPolling(ChatMessage, Vec<String>),
+    /// Buka lampiran (foto, video, dokumen) di penampil layar penuh.
+    Lihat(ChatMessage),
+    /// Putar atau jeda pesan suara/audio.
+    PutarAudio(ChatMessage),
+    /// Lompat ke posisi (0..1) pesan suara/audio.
+    CariAudio(ChatMessage, f32),
+    /// Ganti kecepatan putar (1× → 1,5× → 2×).
+    KecepatanAudio,
 }
 
 /// Reaksi cepat seperti di WhatsApp.
@@ -1011,10 +1021,14 @@ fn kotak_media(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if resp.clicked() {
-                minta(true);
+                match view.aksi {
+                    Some(aksi) => *aksi.borrow_mut() = Some(AksiPesan::Lihat(msg.clone())),
+                    None => minta(true),
+                }
             }
             tampil
         }
+        JenisMedia::PesanSuara | JenisMedia::Audio => pemutar_suara(ui, pal, view, msg, m, lebar),
         JenisMedia::Lokasi => {
             let (lat_lon, alamat) = m
                 .detail
@@ -1235,12 +1249,48 @@ fn kotak_media(
             r.response.rect
         }
         _ => {
-            // Dokumen, audio, pesan suara, kontak: satu baris berikon.
+            // Dokumen dan kartu kontak: satu baris berikon. Dokumen yang
+            // membawa gambar halaman pertama menampilkannya di atas, seperti
+            // WhatsApp.
             let latar = if pal.dark {
                 Color32::from_black_alpha(45)
             } else {
                 Color32::from_black_alpha(14)
             };
+            let mut atas_dok = None;
+            if m.jenis == JenisMedia::Dokumen
+                && let Some(t) =
+                    mv.and_then(|v| v.thumb(ui.ctx(), &msg.chat_id, &msg.id, m.thumb.as_deref()))
+            {
+                let tinggi = (lebar * 0.5).clamp(80.0, 150.0);
+                let (r, resp_t) = ui.allocate_exact_size(vec2(lebar, tinggi), Sense::click());
+                let mut tampil = r.expand2(vec2(5.0, 0.0));
+                if pertama {
+                    tampil.min.y -= 2.0;
+                }
+                // Bagian atas halaman (judul dokumen biasanya di sana).
+                let u = t.resolution_vec2().max(vec2(1.0, 1.0));
+                let skala = tampil.width() / u.x;
+                let uv_h = (tampil.height() / (u.y * skala)).min(1.0);
+                egui::Image::from_texture(&t)
+                    .uv(egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, uv_h)))
+                    .corner_radius(egui::CornerRadius {
+                        nw: 6,
+                        ne: 6,
+                        sw: 0,
+                        se: 0,
+                    })
+                    .paint_at(ui, tampil);
+                if resp_t.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp_t.clicked()
+                    && let Some(aksi) = view.aksi
+                {
+                    *aksi.borrow_mut() = Some(AksiPesan::Lihat(msg.clone()));
+                }
+                atas_dok = Some(tampil);
+            }
             let tinggi = if matches!(m.jenis, JenisMedia::Kontak) {
                 52.0
             } else {
@@ -1268,20 +1318,6 @@ fn kotak_media(
                     }
                     icons::dokumen(p, ikon_c, 30.0, pal.text_secondary);
                     (nama, bagian.join(" • "))
-                }
-                JenisMedia::PesanSuara | JenisMedia::Audio => {
-                    p.circle_filled(ikon_c, 18.0, pal.accent);
-                    icons::play(p, ikon_c + vec2(1.5, 0.0), 22.0, pal.on_accent);
-                    let judul = if m.jenis == JenisMedia::PesanSuara {
-                        "Pesan suara"
-                    } else {
-                        "Audio"
-                    };
-                    let mut sub = durasi(m.detik);
-                    if m.ukuran > 0 {
-                        sub.push_str(&format!(" • {}", ukuran_berkas(m.ukuran)));
-                    }
-                    (judul.to_owned(), sub)
                 }
                 _ => {
                     let (bg, fg) = theme::avatar_colors(m.nama.as_deref().unwrap_or("?"), pal.dark);
@@ -1331,19 +1367,245 @@ fn kotak_media(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if resp.clicked() {
-                    minta(true);
-                }
-                let petunjuk = match m.jenis {
-                    JenisMedia::PesanSuara | JenisMedia::Audio => {
-                        "Klik untuk memutar di pemutar bawaan Windows"
+                    match view.aksi {
+                        Some(aksi) => *aksi.borrow_mut() = Some(AksiPesan::Lihat(msg.clone())),
+                        None => minta(true),
                     }
-                    _ => "Klik untuk membuka",
-                };
-                resp.on_hover_text(petunjuk);
+                }
+                resp.on_hover_text("Klik untuk membuka pratinjau");
             }
-            rect
+            atas_dok.map_or(rect, |a| a.union(rect))
         }
     }
+}
+
+/// Pemutar pesan suara/audio di gelembung, seperti WhatsApp: tombol putar,
+/// gelombang suara (bagian yang sudah diputar berwarna), waktu, dan foto
+/// pengirim (pesan suara) atau ikon headphone (audio) yang diganti tombol
+/// kecepatan saat diputar.
+fn pemutar_suara(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    view: &AvatarView,
+    msg: &ChatMessage,
+    m: &InfoMedia,
+    lebar: f32,
+) -> egui::Rect {
+    let mv = view.media;
+    let kunci = (msg.chat_id.clone(), msg.id.clone());
+    let status = mv.and_then(|v| v.audio).filter(|a| a.kunci == kunci);
+    let slot = mv.and_then(|v| v.slot(&msg.chat_id, &msg.id));
+    let memuat = matches!(slot, Some(MediaSlot::Menunggu)) || status.is_some_and(|s| s.memuat);
+    let main = status.is_some_and(|s| s.main);
+    let lebar = lebar.clamp(240.0, 340.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(lebar, 50.0), Sense::hover());
+    let p = ui.painter().clone();
+    let ptt = m.jenis == JenisMedia::PesanSuara;
+    let atur_aksi = |a: AksiPesan| {
+        if let Some(aksi) = view.aksi {
+            *aksi.borrow_mut() = Some(a);
+        }
+    };
+
+    // Kanan: foto pengirim / headphone, atau tombol kecepatan saat diputar.
+    let c_kanan = pos2(rect.right() - 22.0, rect.top() + 22.0);
+    if status.is_some() {
+        let k = status.map_or(1.0, |s| s.kecepatan);
+        let teks = if (k - 1.0).abs() < 0.01 {
+            "1×".to_owned()
+        } else if (k - 1.5).abs() < 0.01 {
+            "1,5×".to_owned()
+        } else {
+            format!("{k:.0}×")
+        };
+        let r = egui::Rect::from_center_size(c_kanan, vec2(40.0, 24.0));
+        let resp = ui
+            .interact(
+                r,
+                ui.scope_id().with(("kecepatan", &msg.id)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Kecepatan putar");
+        p.rect_filled(
+            r,
+            12.0,
+            if resp.hovered() {
+                pal.text_secondary.gamma_multiply(0.6)
+            } else {
+                pal.text_secondary.gamma_multiply(0.45)
+            },
+        );
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            teks,
+            theme::font_semibold(12.5),
+            Color32::WHITE,
+        );
+        if resp.clicked() {
+            atur_aksi(AksiPesan::KecepatanAudio);
+        }
+    } else if ptt && !msg.from_me {
+        view.gambar(ui, c_kanan, 21.0, &msg.sender, false, pal);
+        p.circle_filled(c_kanan + vec2(14.0, 14.0), 9.0, warna_gelembung(pal, msg));
+        p.text(
+            c_kanan + vec2(14.0, 14.0),
+            Align2::CENTER_CENTER,
+            ikon::MIKROFON_ISI,
+            egui::FontId::new(13.0, theme::ikon_isi_family()),
+            pal.accent,
+        );
+    } else {
+        p.circle_filled(
+            c_kanan,
+            21.0,
+            if ptt {
+                pal.accent
+            } else {
+                Color32::from_rgb(255, 143, 44)
+            },
+        );
+        p.text(
+            c_kanan,
+            Align2::CENTER_CENTER,
+            if ptt {
+                ikon::MIKROFON_ISI
+            } else {
+                ikon::HEADPHONE
+            },
+            egui::FontId::new(20.0, theme::ikon_isi_family()),
+            Color32::WHITE,
+        );
+    }
+
+    // Kiri: putar/jeda.
+    let c_tombol = pos2(rect.left() + 16.0, rect.top() + 22.0);
+    let r_tombol = egui::Rect::from_center_size(c_tombol, vec2(32.0, 32.0));
+    let resp = ui
+        .interact(
+            r_tombol,
+            ui.scope_id().with(("putar", &msg.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if memuat {
+        ui.put(
+            egui::Rect::from_center_size(c_tombol, vec2(22.0, 22.0)),
+            egui::Spinner::new().size(20.0).color(pal.text_secondary),
+        );
+    } else {
+        p.text(
+            c_tombol,
+            Align2::CENTER_CENTER,
+            if main { ikon::JEDA } else { ikon::PUTAR },
+            egui::FontId::new(26.0, theme::ikon_isi_family()),
+            pal.text_secondary,
+        );
+    }
+    let galat = match slot {
+        Some(MediaSlot::Gagal(e)) => Some(e.clone()),
+        _ => status.and_then(|s| s.galat.clone()),
+    };
+    if let Some(e) = &galat {
+        resp.clone()
+            .on_hover_text(format!("{e}\nKlik untuk mencoba lagi."));
+    }
+    if resp.clicked() {
+        atur_aksi(AksiPesan::PutarAudio(msg.clone()));
+    }
+
+    // Tengah: gelombang suara.
+    let x0 = r_tombol.right() + 8.0;
+    let x1 = c_kanan.x - 30.0;
+    let jalur = egui::Rect::from_min_max(pos2(x0, rect.top() + 8.0), pos2(x1, rect.top() + 36.0));
+    let n = ((jalur.width() / 4.0) as usize).clamp(10, 64);
+    let batang: Vec<f32> = match status {
+        Some(s) if !s.gelombang.is_empty() => crate::pemutar::gelombang_wa(
+            &s.gelombang
+                .iter()
+                .map(|x| (x * 100.0) as u8)
+                .collect::<Vec<_>>(),
+            n,
+        ),
+        _ => match m.thumb.as_deref() {
+            Some(w) if !w.is_empty() => crate::pemutar::gelombang_wa(w, n),
+            _ => Vec::new(),
+        },
+    };
+    let durasi_total = status.map_or(f64::from(m.detik), |s| s.durasi.max(f64::from(m.detik)));
+    let detik = status.map_or(0.0, |s| s.detik);
+    let frac = if durasi_total > 0.0 {
+        (detik / durasi_total).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let warna_sudah = if ptt {
+        Color32::from_rgb(83, 189, 235)
+    } else {
+        pal.accent
+    };
+    let warna_belum = pal.text_secondary.gamma_multiply(0.55);
+    let x_kepala = jalur.left() + jalur.width() * frac;
+    if batang.is_empty() {
+        // Tanpa data gelombang: garis seperti WhatsApp untuk audio biasa.
+        let y = jalur.center().y;
+        p.line_segment(
+            [pos2(jalur.left(), y), pos2(jalur.right(), y)],
+            Stroke::new(3.0, warna_belum),
+        );
+        p.line_segment(
+            [pos2(jalur.left(), y), pos2(x_kepala, y)],
+            Stroke::new(3.0, warna_sudah),
+        );
+    } else {
+        let langkah = jalur.width() / n as f32;
+        for (i, b) in batang.iter().enumerate() {
+            let x = jalur.left() + langkah * (i as f32 + 0.5);
+            let h = (b * jalur.height()).max(3.0);
+            let warna = if x <= x_kepala {
+                warna_sudah
+            } else {
+                warna_belum
+            };
+            p.line_segment(
+                [
+                    pos2(x, jalur.center().y - h / 2.0),
+                    pos2(x, jalur.center().y + h / 2.0),
+                ],
+                Stroke::new(2.4, warna),
+            );
+        }
+    }
+    p.circle_filled(pos2(x_kepala, jalur.center().y), 6.0, warna_sudah);
+    let resp_jalur = ui
+        .interact(
+            jalur.expand2(vec2(0.0, 4.0)),
+            ui.scope_id().with(("jalur", &msg.id)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if (resp_jalur.clicked() || resp_jalur.drag_stopped())
+        && let Some(ptr) = resp_jalur.interact_pointer_pos()
+    {
+        let f = ((ptr.x - jalur.left()) / jalur.width()).clamp(0.0, 1.0);
+        atur_aksi(AksiPesan::CariAudio(msg.clone(), f));
+    }
+
+    // Waktu di bawah gelombang: posisi saat diputar, durasi saat diam.
+    let waktu = if status.is_some_and(|s| s.main || s.detik > 0.0) {
+        crate::pemutar::waktu(detik)
+    } else {
+        durasi(m.detik)
+    };
+    p.text(
+        pos2(jalur.left(), rect.bottom() - 4.0),
+        Align2::LEFT_BOTTOM,
+        waktu,
+        theme::font(11.5),
+        pal.text_secondary,
+    );
+    rect
 }
 
 /// Kartu pratinjau tautan di atas teks pesan: gambar kecil, judul,

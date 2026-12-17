@@ -75,6 +75,13 @@ REGULAR = {
     "EKSPOR": "ArrowExportLtr24Regular",
     "TEKS": "TextT24Regular",
     "PAPAN_KETIK": "Keyboard24Regular",
+    "ZOOM_MASUK": "ZoomIn24Regular",
+    "ZOOM_KELUAR": "ZoomOut24Regular",
+    "PANAH_KIRI": "ChevronLeft24Regular",
+    "PANAH_KANAN": "ChevronRight24Regular",
+    "SIMPAN": "Save24Regular",
+    "BUKA_LUAR": "Open24Regular",
+    "PDF": "DocumentPdf24Regular",
 }
 FILLED = {
     "CHAT_ISI": "Chat24Filled",
@@ -84,6 +91,9 @@ FILLED = {
     "SEMATKAN_ISI": "Pin24Filled",
     "BINTANG_ISI": "Star24Filled",
     "CENTANG_BULAT": "CheckmarkCircle24Filled",
+    "JEDA": "Pause24Filled",
+    "MIKROFON_ISI": "Mic24Filled",
+    "HEADPHONE": "Headphones24Filled",
 }
 
 

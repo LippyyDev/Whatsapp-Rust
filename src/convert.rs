@@ -238,6 +238,12 @@ pub fn isi_pesan(message: &wa::Message) -> Option<IsiPesan> {
                 detik: audio.seconds.unwrap_or(0),
                 ukuran: audio.file_length.unwrap_or(0),
                 detail: teks_opsi(&audio.mimetype),
+                // Gelombang suara dari pengirim (64 nilai 0..100), disimpan di
+                // `thumb` karena audio tidak punya gambar kecil.
+                thumb: audio
+                    .waveform
+                    .clone()
+                    .filter(|w| !w.is_empty() && w.len() <= 256),
                 ..Default::default()
             }),
             proto: simpan(m),
